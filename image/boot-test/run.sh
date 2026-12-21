@@ -43,11 +43,14 @@ device_tree=$(find "$scratch_directory/boot" -name "$device_tree" | head -n 1)
 cp "$kernel" "$scratch_directory/kernel8.img"
 cp "$device_tree" "$scratch_directory/device-tree.dtb"
 # Root device as the emulated SD card names it; the console goes to the emulated PL011 UART (ttyAMA1 in the Pi device tree; ttyAMA0 is Bluetooth)
-kernel_command_line="$(sed -E 's#root=[^ ]+#root=/dev/mmcblk0p2#' "$scratch_directory/boot/cmdline.txt" | tr -d '\n') console=ttyAMA1,115200 rootwait"
+kernel_command_line="$(sed -E 's#root=[^ ]+#root=/dev/mmcblk0p2#' "$scratch_directory/boot/cmdline.txt" | tr -d '\n') console=ttyAMA1,115200 rootwait loglevel=3"
 
 install -d "$scratch_directory/root/usr/local/lib/airspin-boot-test"
 install -m 0755 "$boot_test_directory/guest/airspin-boot-test" "$boot_test_directory/guest/api-check.js" "$boot_test_directory/guest/probe.js" "$scratch_directory/root/usr/local/lib/airspin-boot-test/"
 install -m 0644 "$boot_test_directory/guest/airspin-boot-test.service" "$scratch_directory/root/etc/systemd/system/"
+# The Pi firmware tells the image which device it booted from (RPI_ONBOOTDEV), and the image's
+# udev rules turn that into /dev/disk/by-slot/{boot,system}, which fstab uses. QEMU has no firmware, so say it here.
+echo 'SUBSYSTEM=="block", KERNEL=="mmcblk0p[12]", ENV{RPI_ONBOOTDEV}="1"' > "$scratch_directory/root/etc/udev/rules.d/98-boot-test-onbootdev.rules"
 ln -s ../airspin-boot-test.service "$scratch_directory/root/etc/systemd/system/multi-user.target.wants/airspin-boot-test.service"
 umount "$scratch_directory/root"; umount "$scratch_directory/boot"
 losetup --detach "$loop_device"; loop_device=
