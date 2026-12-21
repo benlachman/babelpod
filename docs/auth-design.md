@@ -24,8 +24,8 @@ Today anyone who can reach port 3000 can control the box: switch inputs and outp
 
 On every HTTP request and Socket.IO handshake (`allowRequest` in the Socket.IO server options):
 
-- **`Host`** must be one of: an IP literal, `localhost`, the box's own mDNS name (`<hostname>.local`), or a name listed in config `allowedHosts`. Anything else gets `403`. This defeats DNS rebinding.
-- **`Origin`**, when present, must match the request's own `Host` (same scheme, host and port). A missing `Origin` is allowed, since native apps such as the iOS app don't send one; browsers always do. A mismatch is rejected.
+- **`Host`** must be one of: an IP literal, `localhost`, any name ending in `.local`, or a name listed in config `allowedHosts`. Anything else gets `403`, with a body listing what's accepted. This defeats DNS rebinding: a rebinding attacker's `Host` is always their own domain, never a `.local` name. While the box is in setup mode, the captive portal answers for every name (`captive.apple.com` and others), so the check is off during setup.
+- **`Origin`**, when present, must match the request's own `Host` (same scheme, host and port). A missing `Origin` is allowed. Native apps such as the iOS app don't send one, and browsers leave it out of same-origin GET requests and page loads. Browsers always send it on cross-origin requests and on every WebSocket handshake, which is the attack being blocked. A mismatch is rejected.
 
 This blocks cross-site WebSocket hijacking on its own, needs no client change, and doesn't affect the web UI (same origin) or the iOS app (no `Origin`). It should ship as its own PR before the token work.
 
