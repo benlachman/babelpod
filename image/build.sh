@@ -43,7 +43,7 @@ fi
   "IGconf_airspin_version=$version" \
   "IGconf_airspin_source=$repository_root"
 
-raw_image=$(find "$work_directory/build" -name "airspin-$version.img" -print -quit)
+raw_image=$(find "$work_directory"/build/image-* -maxdepth 1 -name "airspin-$version.img" -print -quit 2>/dev/null || true)
 if [ -z "$raw_image" ]; then
   echo "rpi-image-gen finished but airspin-$version.img was not found under $work_directory/build" >&2
   exit 1
