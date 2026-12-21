@@ -19,7 +19,7 @@ WorkingDirectory=/home/pi/babelpod
 
 # Environment variables
 Environment=NODE_ENV=production
-# Some audio libs rely on XDG_RUNTIME_DIR to talk to BlueZ cleanly
+# Some audio libs rely on XDG_RUNTIME_DIR to find the user audio session
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 # LOG_LEVEL: debug | info | warn | error (default: info)
 # Use debug while tuning autoconnect thresholds; dial back to info for steady state
