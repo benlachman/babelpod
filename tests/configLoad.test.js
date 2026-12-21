@@ -1,5 +1,5 @@
 // Starts the real server against a hand-written config file and checks what
-// it loads. Uses its own port and config path so it never touches the
+// it loads. Uses its own port and data directory so it never touches the
 // developer's babelpod.config.json.
 const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
@@ -10,16 +10,18 @@ const path = require('path');
 const PORT = 3998;
 
 function loadedConfigFor(fileContents) {
-  const configPath = path.join(os.tmpdir(), `babelpod-config-test-${process.pid}-${Math.random()}.json`);
-  if (fileContents !== null) fs.writeFileSync(configPath, JSON.stringify(fileContents));
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-config-test-'));
+  if (fileContents !== null) {
+    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), JSON.stringify(fileContents));
+  }
   return new Promise((resolve, reject) => {
     const serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, BABEL_PORT: String(PORT), DISABLE_PCM: '1', BABEL_CONFIG_PATH: configPath },
+      env: { ...process.env, BABEL_PORT: String(PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const finish = (error, config) => {
       serverProcess.kill('SIGKILL');
-      fs.rmSync(configPath, { force: true });
+      fs.rmSync(dataDirectory, { recursive: true, force: true });
       error ? reject(error) : resolve(config);
     };
     serverProcess.stdout.on('data', data => {
@@ -35,8 +37,8 @@ function loadedConfigFor(fileContents) {
 }
 
 describe('config loading validation', () => {
-  test('idle limit is off by default with no config file', async () => {
-    const config = await loadedConfigFor(null);
+  test('idle limit is off by default with an empty config file', async () => {
+    const config = await loadedConfigFor({});
     expect(config.autoOffIdleEnabled).toBe(false);
     expect(config.autoOffIdleMinutes).toBe(30);
     expect(config.autoOffSilenceThresholdDb).toBe(-43);
