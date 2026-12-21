@@ -117,19 +117,6 @@ echo
 echo "Largest packages (KiB installed, from the image's dpkg status):"
 dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
 echo '```'
-echo TEMPDIAG-BEGIN
-du -x -m -d 2 "$mount_point/opt/babelpod/node_modules" | sort -rn | head -40 | sed "s|$mount_point||"
-du -x -m -d 1 "$mount_point/usr/lib/firmware" "$mount_point/usr/lib/aarch64-linux-gnu" "$mount_point/usr/local/bin" "$mount_point/boot" | sort -rn | head -40 | sed "s|$mount_point||"
-find "$mount_point/opt/babelpod/node_modules" -name '*.map' -printf '%s\n' | awk '{s+=$1} END {print "maps MiB", s/1048576}'
-find "$mount_point/opt/babelpod/node_modules" -name '*.ts' ! -name '*.d.ts' -printf '%s\n' | awk '{s+=$1} END {print "ts MiB", s/1048576}'
-find "$mount_point/opt/babelpod/node_modules" -name '*.d.ts' -printf '%s\n' | awk '{s+=$1} END {print "d.ts MiB", s/1048576}'
-find "$mount_point/opt/babelpod/node_modules" -path '*/build/Release/obj.target*' -printf '%s\n' | awk '{s+=$1} END {print "obj MiB", s/1048576}'
-ls -la "$mount_point/usr/lib/firmware/brcm" | head -60
-for package in rpi-eeprom libperl5.40 perl binutils python3 python3.13 sudo console-setup xkb-data kbd libglib2.0-0t64 wget libgnutls30t64 cryptsetup; do
-  echo "== $package"; chroot "$mount_point" apt-cache rdepends --installed --no-suggests --no-enhances "$package" 2>&1 | tail -n +3 | tr '\n' ' '; echo
-done
-chroot "$mount_point" apt-mark showmanual | tr '\n' ' '; echo
-echo TEMPDIAG-END
 
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
