@@ -215,7 +215,7 @@ io.on('connection', function(socket){
         console.log('airplay status: ' + status);
         if(status === 'ready'){
           outputStream = airtunes;
-          inputStream.pipe(outputStream).on('error', logPipeError);
+          inputStream.pipe(outputStream, {end: false}).on('error', logPipeError);
 
           // at this moment the rtsp setup is not fully done yet and the status
           // is still SETVOLUME. There's currently no way to check if setup is
@@ -233,13 +233,16 @@ io.on('connection', function(socket){
         '-f', "S16_LE",
         '-r', "44100"
       ]);
+      aplayInstance.on('error', function(error) {
+        console.log('aplay error: ' + error.message);
+      });
 
       outputStream = aplayInstance.stdin;
-      inputStream.pipe(outputStream).on('error', logPipeError);
+      inputStream.pipe(outputStream, {end: false}).on('error', logPipeError);
     }
     if (msg === "void"){
       outputStream = new ToVoid();
-      inputStream.pipe(outputStream).on('error', logPipeError);
+      inputStream.pipe(outputStream, {end: false}).on('error', logPipeError);
     }
     io.emit('switched_output', msg);
   });
@@ -250,7 +253,7 @@ io.on('connection', function(socket){
     cleanupCurrentInput();
     if (msg === "void"){
       inputStream = new FromVoid();
-      inputStream.pipe(outputStream).on('error', logPipeError);
+      inputStream.pipe(outputStream, {end: false}).on('error', logPipeError);
     }
     if (msg !== "void"){
       arecordInstance = spawn("arecord", [
@@ -259,9 +262,15 @@ io.on('connection', function(socket){
         '-f', "S16_LE",
         '-r', "44100"
       ]);
+      arecordInstance.on('error', function(error) {
+        console.log('arecord error: ' + error.message);
+      });
+      arecordInstance.on('exit', function(code, signal) {
+        console.log('arecord exited: code=' + code + ' signal=' + signal);
+      });
       inputStream = arecordInstance.stdout;
 
-      inputStream.pipe(outputStream).on('error', logPipeError);
+      inputStream.pipe(outputStream, {end: false}).on('error', logPipeError);
     }
     io.emit('switched_input', msg);
   });
