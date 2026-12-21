@@ -88,4 +88,26 @@ describe('config loading validation', () => {
     expect(config.standardError).toContain('Ignoring invalid autoOffSilenceThresholdDb in config file (-10)');
     expect(config.standardError).toContain('Ignoring invalid autoOffIdleMinutes in config file (0)');
   });
+  test('an invalid noise floor falls back to the default with one warning naming key and value', async () => {
+    for (const invalid of ['-62', -20, null]) {
+      const config = await loadedConfigFor({ autoOffNoiseFloorDb: invalid });
+      expect(config.autoOffNoiseFloorDb).toBe(-62);
+      const warnings = config.standardError.split('\n').filter(line => line.includes('Ignoring invalid autoOffNoiseFloorDb'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`(${JSON.stringify(invalid)})`);
+    }
+  });
+
+  test('a noise floor at or above the threshold is rejected with the threshold', async () => {
+    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55 });
+    expect(config.autoOffSilenceThresholdDb).toBe(-43);
+    expect(config.autoOffNoiseFloorDb).toBe(-62);
+    expect(config.standardError).toContain('Ignoring invalid autoOffNoiseFloorDb in config file (-55)');
+  });
+
+  test('a valid noise floor and threshold pair is kept', async () => {
+    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -70, autoOffNoiseFloorDb: -80 });
+    expect(config.autoOffSilenceThresholdDb).toBe(-70);
+    expect(config.autoOffNoiseFloorDb).toBe(-80);
+  });
 });

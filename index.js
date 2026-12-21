@@ -28,8 +28,9 @@ const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = 
 const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName, memberDroppedOutMessage } = require('./lib/airplayFailures');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
-  SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
+  SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
+const { validConfigSettings, VALIDATED_CONFIG_KEYS } = require('./lib/configSettings');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
@@ -140,8 +141,9 @@ function loadConfig() {
       if (key in parsed) clean[key] = parsed[key];
     }
     // Hand-edited values the server would reject over the socket fall back to defaults
-    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
-      if (key in clean && !(key in validAutoOffSettings(clean))) {
+    const validSettings = validConfigSettings(clean, DEFAULT_CONFIG);
+    for (const key of VALIDATED_CONFIG_KEYS) {
+      if (key in clean && !(key in validSettings)) {
         console.warn(`Ignoring invalid ${key} in config file (${JSON.stringify(clean[key])}); using default ${DEFAULT_CONFIG[key]}`);
         delete clean[key];
       }
@@ -1642,9 +1644,10 @@ io.on('connection', socket => {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
     }
 
-    // Idle limit and threshold settings: drop anything invalid, keep the previous value
-    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
-      if (key in filtered && !(key in validAutoOffSettings(filtered))) delete filtered[key];
+    // Drop anything invalid (see validConfigSettings), keeping the previous value
+    const validSettings = validConfigSettings(filtered, config);
+    for (const key of VALIDATED_CONFIG_KEYS) {
+      if (key in filtered && !(key in validSettings)) delete filtered[key];
     }
 
     // allowedHosts must be an array of strings; ignore anything else
