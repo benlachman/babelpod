@@ -6,6 +6,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 
 const TEST_PORT = 3999;
