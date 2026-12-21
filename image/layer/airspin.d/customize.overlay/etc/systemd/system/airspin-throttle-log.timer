@@ -1,0 +1,9 @@
+[Unit]
+Description=Log the Pi's undervoltage and throttling flags hourly
+
+[Timer]
+OnBootSec=1h
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

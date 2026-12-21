@@ -9,8 +9,15 @@ set -uo pipefail
 # Root filesystem budget in MiB used (df), 5% above the 501 MiB reached when it was
 # set, so the image can't grow unnoticed. Raising it is a deliberate change: do it in
 # its own commit and record what grew, and why, in docs/baselines.md. The design
-# target is 600 MB, 572 MiB (docs/firmware-image.md).
+# target is 600 MB, 572 MiB (docs/firmware-image.md). Re-baseline it if root_part_size
+# in image/config/airspin.yaml changes: df "used" includes filesystem overhead that
+# scales with the partition.
 root_used_limit_mib=526
+
+# Files that mention a tool this image removed (docs/baselines.md) but don't need it.
+# Each line: a path in the image, then why it is fine. Anything else found fails.
+removed_tool_allowlist='
+'
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
 # can't make cleanup itself fail.
@@ -124,7 +131,7 @@ echo "Largest packages (KiB installed, from the image's dpkg status):"
 dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
 echo '```'
 
-check "root filesystem uses ${root_used_mib} MiB, within the ${root_used_limit_mib} MiB limit" test "$root_used_mib" -le "$root_used_limit_mib"
+check "root filesystem uses ${root_used_mib} MiB (limit ${root_used_limit_mib} MiB)" test "$root_used_mib" -le "$root_used_limit_mib"
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
 check "node is 24.x" bash -c "chroot '$mount_point' /usr/local/bin/node --version | grep -q '^v24\.'"
@@ -142,6 +149,22 @@ check "hostname is airspin" bash -c "[ \"\$(cat '$mount_point/etc/hostname')\" =
 check "airspin-hostname.service is enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-hostname.service)\" = enabled ]"
 check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/airspin-set-hostname" -a -x "$mount_point/usr/local/sbin/airspin-seed-config"
 check "vcgencmd is on PATH (undervoltage diagnostics)" chroot "$mount_point" sh -c 'command -v vcgencmd'
+check "airspin-throttle-log.service and its timer are enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-throttle-log.service airspin-throttle-log.timer | sort -u)\" = enabled ]"
+check "Node's licence is in /usr/share/doc/nodejs" test -s "$mount_point/usr/share/doc/nodejs/LICENSE"
+dpkg_audit=$(chroot "$mount_point" dpkg --audit 2>&1)
+check "dpkg --audit is clean${dpkg_audit:+: $dpkg_audit}" test -z "$dpkg_audit"
+
+# Undeclared uses of what docs/baselines.md removed: full perl, and the console, device-tree,
+# USB/PCI and EEPROM tools. Searches maintainer scripts and text files under /usr/{bin,sbin,lib}.
+search_paths=("$mount_point"/var/lib/dpkg/info "$mount_point"/usr/bin "$mount_point"/usr/sbin "$mount_point"/usr/lib)
+maintainer_scripts=$(find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$')
+perl_scripts=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
+tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
+echo "Perl scripts: ${perl_scripts:-none}"
+echo "Files naming a removed tool: ${tool_mentions:-none}"
+unexplained=$(printf '%s\n' $perl_scripts $tool_mentions | sed "s|^$mount_point||" | sort -u | while read -r path; do
+  [ -n "$path" ] && ! printf '%s\n' "$removed_tool_allowlist" | awk '{ print $1 }' | grep -qxF "$path" && echo "$path"; done)
+check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."

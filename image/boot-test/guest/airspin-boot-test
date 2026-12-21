@@ -53,8 +53,8 @@ while [ "$SECONDS" -lt "$stay_until" ]; do
 done
 [ "$steady" = yes ] && pass "babelpod.service stayed up 30 s with the same PID and no restart" || fail "babelpod.service stayed up 30 s (state $(state), PID was $main_pid now $(show MainPID), restarts $(show NRestarts))"
 
-# vcgencmd needs the VideoCore mailbox (/dev/vcio), which QEMU's raspi3b may not emulate: a note, not a check
-if throttled=$(vcgencmd get_throttled 2>&1); then note "vcgencmd get_throttled: $throttled"; else note "vcgencmd get_throttled did not run under emulation: $throttled"; fi
+# The throttling log ran at boot. QEMU's mailbox returns no real value, so only that it ran is checked.
+check "airspin-throttle-log.service ran at boot" bash -c "[ \"\$(systemctl show airspin-throttle-log.service --property=Result --value)\" = success ] && journalctl -b -t airspin-throttle --no-pager -o cat | grep ."
 
 # 2. Sound: the virtual machine has no sound card, so load the kernel's dummy one
 if modprobe snd-dummy && udevadm settle --timeout=30; then pass "snd-dummy loaded: $(head -n 1 /proc/asound/cards)"; else fail "snd-dummy loaded"; fi
@@ -111,5 +111,11 @@ service_problems=$(journalctl -b -u babelpod.service --no-pager | grep -Ei 'EPER
 kernel_problems=$(journalctl -b -k --no-pager | grep -Ei 'audit: type=(1326|1400)|audit:.*(denied|avc)|seccomp.*(violation|killed|denied)' || true)
 [ -z "$service_problems" ] && pass "journal: no EPERM, seccomp, audit denial or 'Operation not permitted' for babelpod.service" || { fail "journal: babelpod.service has sandbox errors"; echo "$service_problems" | sed 's/^/BOOT-TEST       /'; }
 [ -z "$kernel_problems" ] && pass "kernel log: no seccomp or audit denial" || { fail "kernel log has seccomp or audit denials"; echo "$kernel_problems" | sed 's/^/BOOT-TEST       /'; }
+# 9. No failed units, and no warnings naming what docs/baselines.md removed
+failed_units=$(systemctl --failed --no-legend --plain)
+echo "BOOT-TEST failed units: ${failed_units:-none}"
+check "no failed units" test -z "$failed_units"
+removed_tool_warnings=$(journalctl -b -p warning --no-pager | grep -Ei 'vconsole|console-setup|keyboard|eeprom|loadkeys|setfont|perl|dtoverlay' || true)
+echo "BOOT-TEST warnings naming removed tools: ${removed_tool_warnings:-none}"
 echo "BOOT-TEST babelpod.service log (last 40 lines):"
 journalctl -b -u babelpod.service --no-pager --lines=40 | sed 's/^/BOOT-TEST       /'

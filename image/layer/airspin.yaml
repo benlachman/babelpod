@@ -63,7 +63,8 @@ mmdebstrap:
     - git
   customize-hooks:
     - ${IGconf_airspin_assetdir}/airspin.d/scripts/install-babelpod "$1"
-    - $BDEBSTRAP_HOOKS/enable-units "$1" babelpod avahi-daemon airspin-hostname
+    - $BDEBSTRAP_HOOKS/enable-units "$1" babelpod avahi-daemon airspin-hostname \
+        airspin-throttle-log.service airspin-throttle-log.timer
     # Root size (docs/baselines.md lists every removal and why). rpi-eeprom updates the
     # bootloader EEPROM of a Pi 4 or 5; a Zero 2 W has none. raspinfo is a diagnostics
     # script that needs it. Console keyboard and font setup is for a screen and
