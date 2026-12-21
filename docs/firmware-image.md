@@ -1,6 +1,6 @@
 # AirSpin Firmware Image, Provisioning and Updates
 
-Status: **design, not implemented** (implementation is milestone F2).
+Status: **approved by the product owner on Dec 21 2026; not implemented** (implementation is milestone F2, order at the end).
 
 AirSpin is BabelPod on a Raspberry Pi Zero 2 W (512 MB RAM, one 2.4 GHz Wi-Fi radio) with an analog ADC, set up and controlled by the AirSpin iOS app. This doc covers the image, first-boot Wi-Fi setup, factory reset, updates and diagnostics.
 
@@ -20,7 +20,7 @@ PattyPi is a hand-built Debian 13 (trixie) Raspberry Pi OS install, kernel 6.12,
 
 Time from power-on to first audio and end-to-end latency aren't measured yet (F1 item 8).
 
-**Node 20 reached end of life in April 2026.** The image should ship a supported LTS (Node 22 or 24). The airtunes2 release tarball carries its native addon prebuilt for Node 20 only, so the fork's `pack-release` needs to target the new version too.
+**Node 20 reached end of life in April 2026.** The image ships Node 24 (Node 22 ends in April 2027, before the boxes ship), and CI moves to 24. The airtunes2 release tarball carries its native addon prebuilt for Node 20 only, so the fork's `pack-release` is rebuilt for Node 24 as part of the image work.
 
 ## Budgets
 
@@ -35,9 +35,9 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 
 ## Image build
 
-- **Builder:** `pi-gen` (Raspberry Pi's Debian-based image builder) works and is well known. Raspberry Pi's newer `rpi-image-gen` is declarative and aimed at products like this; evaluate it first and fall back to pi-gen.
+- **Builder:** try Raspberry Pi's newer, declarative `rpi-image-gen` first, timeboxed to one day, and fall back to `pi-gen` (Raspberry Pi's Debian-based image builder) if it isn't working by then.
 - **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and a signed update bundle (see [Updates](#updates)), both attached to the GitHub release with their source, as the AGPL requires.
-- **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, BlueZ, ALSA utilities, Node LTS, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
+- **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, ALSA utilities, Node 24, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
 - **Image settings:** stock hostname `airspin`, so BabelPod falls back to the `AirSpin-XXXX` display name. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
 
 ## Disk layout
@@ -58,7 +58,9 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 
 With no saved Wi-Fi network, or after factory reset, the box runs a setup network.
 
-1. **Setup network.** NetworkManager hotspot (shared mode, which runs its own DHCP and DNS) with SSID `AirSpin-XXXX`, XXXX matching the display name. Open or WPA2 with a password printed on the label (a decision in `docs/auth-design.md`).
+1. **Setup network.** NetworkManager hotspot (shared mode, which runs its own DHCP and DNS) with SSID `AirSpin-XXXX`, XXXX matching the display name. WPA2, with a per-unit password.
+   - **Manufacturing:** the factory test jig generates the password (random, at least 12 characters from an alphabet without look-alike characters), writes it to the unit's `/data`, and prints it on the label next to a Wi-Fi QR code (`WIFI:T:WPA;S:AirSpin-XXXX;P:<password>;;`), so the app or the phone's camera can join without typing.
+   - Factory reset keeps the password (it lives in a separate file under `/data` that reset leaves in place), so the label stays valid.
 2. **Captive portal.** DNS answers every name with the box's address, `10.42.0.1`. The portal page explains that setup happens in the AirSpin app and offers a plain web form as a fallback. Apple's captive-network check (`captive.apple.com`) gets the portal page.
 3. **The iOS app** joins the setup network itself (`NEHotspotConfiguration`, join once), then calls the provisioning API.
 4. **Provisioning API**, plain HTTP on port 80, only while in setup mode:
@@ -77,7 +79,11 @@ BLE provisioning is a later stretch goal.
 
 ## Button and LED
 
-One momentary button on a GPIO pin, and one status LED.
+One momentary button and one status LED on the board.
+
+**GPIO needs:** two free GPIO pins, avoiding the ones the ADC uses (I2S: GPIO 18–21; I²C for codec configuration, if the ADC has it: GPIO 2–3).
+- Button: an input with the internal pull-up enabled, pressed pulls it to ground, debounced in software (50 ms).
+- LED: an output driving the LED through a resistor (about 3 mA). Steady and blinking patterns only, so no PWM is needed.
 
 | Action | Effect |
 |---|---|
@@ -92,7 +98,8 @@ LED: slow blink means setup mode, solid means connected, double blink means the 
 - **Tool:** RAUC. It supports signed bundles, A/B slots, custom bootloader hooks for `tryboot`, and adaptive updates that download only changed blocks over HTTP. Mender and SWUpdate also work but are heavier, or need a server.
 - **Signing:** bundles are signed with a release key kept offline or in GitHub Actions secrets with required reviewers. The box holds the public certificate in the read-only root and rejects anything unsigned.
 - **Size on a Zero 2 W:** a full bundle of ≤ 250 MB downloads in a few minutes on 2.4 GHz Wi-Fi. Writing 1 GB to the SD card takes about 2–4 minutes. Adaptive updates cut both for small releases. Installation runs at low I/O priority, and audio keeps playing; the switch happens at the next reboot the user chooses, or overnight with nothing playing.
-- **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256, minimum version). The app shows an update when one exists, and the user starts it. Automatic overnight updates are opt-in.
+- **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256, minimum version).
+- **Automatic overnight updates are on by default,** with an opt-out in settings. They never install while audio is playing or has played in the last 30 minutes. The reason: if Apple breaks the AirPlay sender again, the fleet has to recover without every owner opening the app. The app also shows when an update exists and can start it at once.
 - **Data:** `/data` is shared by both slots, so any config format change has to work in both directions for one release, or rollback breaks settings.
 
 ## Diagnostics bundle (opt-in)
@@ -101,10 +108,21 @@ LED: slow blink means setup mode, solid means connected, double blink means the 
 - Contents: journal from this boot and the previous one, BabelPod `[memory]` samples, `systemd-analyze` output, firmware and package versions, the receiver list, and config with secrets removed (plug pairing code, client tokens, Wi-Fi passwords).
 - Needs a client token, so only paired clients can get it.
 
-## Open questions
+## Decisions (Dec 21 2026)
 
-1. `rpi-image-gen` or `pi-gen`.
-2. Node 22 or 24, and when to rebuild the airtunes2 prebuilt addon for it.
-3. Setup network open, or with a printed password.
-4. Whether updates install automatically overnight by default.
-5. SD card size and grade for manufacturing (A/B plus `/data` needs at least 4 GB; an industrial card is worth considering for write endurance).
+1. Builder: `rpi-image-gen`, timeboxed to a day, then `pi-gen`.
+2. Node 24, with the airtunes2 addon rebuilt for it; CI moves to 24.
+3. Setup network: WPA2 with a printed per-unit password and Wi-Fi QR code, generated by the factory test jig.
+4. Automatic overnight updates on by default, with an opt-out, never while audio is playing or played in the last 30 minutes.
+5. SD card: 16 GB, industrial grade.
+6. Bluetooth input is not part of the product: BlueZ and the `bluetoothctl` dependency are removed.
+
+## F2 implementation order
+
+1. Origin and Host checks (`docs/auth-design.md`)
+2. Node 24 and the airtunes2 addon rebuild
+3. Image build in CI
+4. SoftAP provisioning
+5. Client tokens
+6. A/B updates
+7. Diagnostics bundle
