@@ -23,6 +23,13 @@ removed_tool_allowlist='
 /usr/lib/aarch64-linux-gnu/perl-base/Getopt/Long.pm perl-base itself; loads Pod::Usage only inside HelpMessage
 /usr/sbin/adduser loads Encode and I18N::Langinfo in eval; the check below runs it with perl-base only
 /usr/sbin/deluser same, plus File::Find for --remove-home only; the check below runs it with perl-base only
+/usr/share/perl5/Debconf/AutoSelect.pm loads Glib::Object::Introspection in a BEGIN eval and ignores the error
+/usr/share/perl5/Debconf/Log.pm loads Sys::Syslog only when debconf.conf sets Log; a check below says it does not
+/usr/share/perl5/Debconf/FrontEnd/Gnome.pm optional debconf frontend, chosen only by DEBIAN_FRONTEND; AutoSelect falls back
+/usr/share/perl5/Debconf/FrontEnd/Web.pm optional debconf frontend, as above (needs CGI, which full perl lacks too)
+/usr/share/perl5/Debconf/FrontEnd/Readline.pm optional debconf frontend, as above (needs Term::ReadLine from full perl)
+/usr/share/perl5/Debconf/Element/Gnome* widgets of the Gnome frontend above (need Gtk3, which full perl lacks too)
+/usr/share/perl5/Debconf/DbDriver/LDAP.pm optional debconf database, used only if debconf.conf names it (needs Net::LDAP)
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
@@ -174,7 +181,7 @@ tool_mentions=$(echo "$searched_files" | xargs -d '\n' grep -IlwE 'loadkeys|setf
 # A perl script is fine if every module it uses or requires loads with perl-base alone.
 # (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
 perl_modules=$(for script in $perl_scripts; do
-  grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '{ print $2 }'; done | sort -u)
+  grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '$2 !~ /::$/ { print $2 }'; done | sort -u)
 # Some modules open /dev/null as they load: a private /dev with only that (the host's is never mounted).
 # The last line must be the sentinel, so a perl that dies or exits early fails the check.
 mount -t tmpfs -o mode=755 tmpfs "$mount_point/dev" && mknod -m 666 "$mount_point/dev/null" c 1 3
@@ -186,7 +193,7 @@ umount "$mount_point/dev" || exit 1
 check "every perl module the scripts use was checked ($(echo "$perl_modules" | grep -c .))" test "$(echo "$module_check" | tail -n 1)" = all-modules-checked
 missing_modules=$(echo "$module_check" | grep -v '^all-modules-checked$')
 perl_failures=$(for module in $missing_modules; do
-  grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module\b" $perl_scripts; done | sort -u)
+  grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module([^A-Za-z0-9_:]|\$)" $perl_scripts; done | sort -u)
 echo "Perl modules not in perl-base: ${missing_modules:-none}" | paste -sd' '
 echo "Perl scripts ($(echo "$perl_scripts" | grep -c .)):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
 echo "Of those, using a module perl-base lacks:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
@@ -209,6 +216,7 @@ mount -t tmpfs -o mode=755 tmpfs "$overlay_root/dev" && mknod -m 666 "$overlay_r
 check "adduser --system and deluser work with perl-base alone" chroot "$overlay_root" sh -c \
   'adduser --system --no-create-home --quiet smoke-test-user && id smoke-test-user && deluser --quiet smoke-test-user && ! id smoke-test-user'
 umount "$overlay_root/dev" "$overlay_root" "$overlay_store" || exit 1
+check "debconf.conf sets no Log option (Debconf::Log would need Sys::Syslog)" bash -c "! grep -qiE '^[[:space:]]*Log:' '$mount_point/etc/debconf.conf'"
 check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."

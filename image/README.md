@@ -75,7 +75,7 @@ The serial console log and the guest journal are uploaded as the `boot-test-*` a
 
 ## First boot on a real Zero 2 W
 
-What QEMU can't prove. The image has no login, so most checks read the card afterwards on a Linux machine. Before the first boot, give it a Wi-Fi network: mount the root partition (`sudo mount /dev/sdX2 /mnt`) and write `/mnt/etc/NetworkManager/system-connections/test.nmconnection` (mode 0600, owner root) with `[connection] id=test type=wifi`, `[wifi] ssid=<network>`, `[wifi-security] key-mgmt=wpa-psk psk=<password>` and `[ipv4] method=auto`. Boot it with a USB audio interface attached, use it as listed, power it off, and mount the card again. Then `J="journalctl -D /mnt/var/log/journal --no-pager -b $(journalctl -D /mnt/var/log/journal --list-boots --no-pager | tail -n 1 | awk '{print $2}')"`.
+What QEMU can't prove. The image has no login, so most checks read the card afterwards on a Linux machine: one with a recent systemd for `journalctl -D` (Debian 13 or Ubuntu 24.04, so it reads the image's journal format) and, for the last row, a Debian-family host for `dpkg --root`. Before the first boot, give it a Wi-Fi network: mount the root partition (`sudo mount /dev/sdX2 /mnt`) and write `/mnt/etc/NetworkManager/system-connections/test.nmconnection` (mode 0600, owner root) with `[connection] id=test type=wifi`, `[wifi] ssid=<network>`, `[wifi-security] key-mgmt=wpa-psk psk=<password>` and `[ipv4] method=auto`. Boot it with a USB audio interface attached, use it as listed, power it off, and mount the card again. Then `J="journalctl -D /mnt/var/log/journal --no-pager -b $(journalctl -D /mnt/var/log/journal --list-boots --no-pager | tail -n 1 | awk '{print $2}')"`.
 
 | Check | Command | Expected |
 |---|---|---|
@@ -84,18 +84,21 @@ What QEMU can't prove. The image has no login, so most checks read the card afte
 | Wi-Fi associates | `$J -u NetworkManager \| grep -E "device \(wlan0\): state change: .* -> activated"` | One line |
 | Regulatory domain US | `$J -k \| grep -o 'cfg80211.ieee80211_regdom=US'` and `$J -k \| grep -i 'regulatory' \| grep -i fail` | First prints the setting; second prints nothing |
 | Wi-Fi firmware loads | `$J -k \| grep brcmfmac` | A `Firmware: BCM43430` (or 43436) version line; no `failed`, `error` or `-2` lines |
-| Bluetooth | `$J \| grep -E 'Reached target.*Bluetooth'` | No output today: bluez and the Pi's `btuart` are not installed (see "Known gaps"), so `bluetooth.target` is not reached. A line here means that changed |
+| Bluetooth | `$J \| grep -Ei 'bluetooth\|bluetoothd'` and `$J -p err \| grep -i blue` | `Reached target bluetooth.target` may appear (see "Known gaps"); no failed Bluetooth unit, and no `bluetoothd` (bluez is not installed) |
 | Undervoltage | `$J -t airspin-throttle` | `throttled=0x0` with a good supply. Bit 0 or 16 set means undervoltage |
 | Hostname from the serial | `cat /mnt/etc/hostname`; `$J -u airspin-hostname` | `airspin-` and four hex digits; the log names the change |
-| Audio for several minutes | Play an input to an output from the web UI for 10 minutes, then `$J -u babelpod \| grep -Eci 'overrun\|underrun\|xrun'` | `0` |
+| Audio for 10 minutes | Capture from the USB input and play to a local and an AirPlay output from the web UI for 10 minutes; then `$J -u babelpod \| grep -i servererror` | Capture and playback run the whole time, it sounds right by ear with no dropouts, and no `serverError`. BabelPod does not log xruns yet (`BACKLOG.md`), so they can't be counted |
 | Survives a power cut | While playing, pull the power; re-power, wait 2 minutes, open the web UI; afterwards `journalctl -D /mnt/var/log/journal --list-boots` | UI works and plays again; both boots are listed |
 | mDNS and the UI | From a Mac on the same network: `dns-sd -B _babelpod._tcp` and `curl -s -o /dev/null -w '%{http_code}\n' http://airspin-XXXX.local:3000/` | The unit is listed; `200` |
 | Root size and packages | `df -m /mnt \| tail -n 1`; `sudo dpkg --root=/mnt --audit` | About 501 MiB used; no output from `dpkg --audit` |
+
+Limits of the automated checks behind this table: the smoke test's perl check is static (it sees only top-of-line `use` and `require`, not modules loaded by string `eval` or computed names), and `airspin-throttle-log.service` has run only under QEMU, so no real `throttled=` value has ever been observed.
 
 ## Known gaps in this slice
 
 - **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
 - **Lockfile:** dependencies are installed with `npm ci --omit=dev` from `package-lock.json`, which records an `integrity` hash for the airtunes2 tarball.
+- `bluetooth.target` is reached at boot even though nothing uses Bluetooth: the kernel's `hci_uart_bcm` driver binds the Zero 2 W's Bluetooth UART from the device tree and registers `hci0`, and systemd's `/usr/lib/udev/rules.d/99-systemd.rules` pulls the target in for any Bluetooth device. Seen in the QEMU boot journal; the smoke test prints the file that names the target. No bluez is installed, so no `bluetoothd` runs.
 - Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
 
 ## Deferred to later changes

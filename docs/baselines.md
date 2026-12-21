@@ -48,7 +48,7 @@ Measured in CI by `image/smoke-test.sh`: `df` "used" on the built image's root p
 | | Root used | Image build |
 |---|---|---|
 | Before trimming (master at `2aa771f`) | 779 MiB (817 MB) | [run 50835059120](https://github.com/benlachman/babelpod/actions/runs/50835059120) |
-| After trimming (PR #91) | 501 MiB (525 MB) | [run 50860648350](https://github.com/benlachman/babelpod/actions/runs/50860648350), the last build of the image content PR #91 merges; later commits on the PR changed only docs or merged master, and each [PR check run](https://github.com/benlachman/babelpod/pull/91/checks) prints the same figure |
+| After trimming (PR #91) | 501 MiB (525 MB) | [run 50862278085](https://github.com/benlachman/babelpod/actions/runs/50862278085) at head `b21096b`; later commits on PR #91 print the same figure in their own [check runs](https://github.com/benlachman/babelpod/pull/91/checks) |
 
 The smoke test fails above **526 MiB** (552 MB, 5% above what PR #91 reached) (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why, and re-baseline it if `root_part_size` (`image/config/airspin.yaml`) changes, because `df` "used" includes filesystem overhead that scales with the partition. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
 
