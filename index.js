@@ -26,7 +26,7 @@ const { writeFileAtomically } = require('./lib/atomicWrite');
 const { migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
-const { parseCpuSerial, generateUnitId, defaultDisplayName } = require('./lib/unitIdentity');
+const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 
 // =======================
 // 1a) Log level
@@ -154,17 +154,15 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
-// Stable per-unit id: the Pi serial, else a random id persisted in the config
-let unitId = null;
+// Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
+let cpuInfoText = '';
 try {
-  unitId = parseCpuSerial(fs.readFileSync('/proc/cpuinfo', 'utf8'));
+  cpuInfoText = fs.readFileSync('/proc/cpuinfo', 'utf8');
 } catch (error) {
-  // No /proc/cpuinfo (e.g. macOS): fall through to the persisted id
+  // No /proc/cpuinfo (e.g. macOS): fall through to the persisted or random id
 }
-if (!unitId) {
-  unitId = config.unitId || generateUnitId();
-  if (config.unitId !== unitId) saveConfig({ unitId });
-}
+const { unitId, shouldPersist: shouldPersistUnitId } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+if (shouldPersistUnitId) saveConfig({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
   const defaultName = defaultDisplayName(hostname(), unitId);

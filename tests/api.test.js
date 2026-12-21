@@ -537,6 +537,21 @@ describe('BABELPOD_DATA_DIR', () => {
     await server.stop();
   }, 20000);
 
+  test('persists the unit id in the config file and reuses it on restart', async () => {
+    const dataDirectory = makeRoot();
+    const first = startServer(dataDirectory, TEST_PORT + 1);
+    await first.ready;
+    await first.stop();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    const { unitId } = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    expect(unitId).toMatch(/^[0-9a-f]{16}$/);
+
+    const second = startServer(dataDirectory, TEST_PORT + 1);
+    await second.ready;
+    await second.stop();
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).unitId).toBe(unitId);
+  }, 30000);
+
   test('copies legacy config and Matter storage once, leaving the originals', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
     const legacyDirectory = makeRoot();

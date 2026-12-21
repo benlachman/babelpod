@@ -1,4 +1,5 @@
-const { parseCpuSerial, generateUnitId, isStockHostname, defaultDisplayName } = require('../lib/unitIdentity');
+const crypto = require('crypto');
+const { deriveUnitId, resolveUnitId, parseCpuSerial, generateUnitId, isStockHostname, defaultDisplayName } = require('../lib/unitIdentity');
 
 const piZero2WCpuInfo = [
   'processor\t: 0',
@@ -54,7 +55,7 @@ describe('generateUnitId', () => {
 });
 
 describe('isStockHostname', () => {
-  test.each(['raspberrypi', 'RaspberryPi', 'localhost', '', undefined])('%p is stock', (hostname) => {
+  test.each(['raspberrypi', 'RaspberryPi', 'airspin', 'AirSpin', 'localhost', '', undefined])('%p is stock', (hostname) => {
     expect(isStockHostname(hostname)).toBe(true);
   });
 
@@ -73,5 +74,47 @@ describe('defaultDisplayName', () => {
   test('keeps a custom hostname', () => {
     expect(defaultDisplayName('PattyPi', unitId)).toBe('PattyPi');
     expect(defaultDisplayName('PattyPi.local', unitId)).toBe('PattyPi');
+  });
+});
+
+describe('deriveUnitId', () => {
+  test('is the first 16 hex digits of sha256 of the lowercase serial', () => {
+    const expected = crypto.createHash('sha256').update('10000000a1b2c3d4').digest('hex').slice(0, 16);
+    expect(deriveUnitId('10000000a1b2c3d4')).toBe(expected);
+    expect(deriveUnitId('10000000A1B2C3D4')).toBe(expected);
+  });
+
+  test('is 16 lowercase hex digits', () => {
+    expect(deriveUnitId('10000000a1b2c3d4')).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+describe('resolveUnitId', () => {
+  const hashedSerial = deriveUnitId('10000000a1b2c3d4');
+
+  test('hashes the Pi serial and asks to persist it on first run', () => {
+    expect(resolveUnitId({ persistedUnitId: null, cpuInfoText: piZero2WCpuInfo })).toEqual({ unitId: hashedSerial, shouldPersist: true });
+  });
+
+  test('does not persist again when the stored id already matches', () => {
+    expect(resolveUnitId({ persistedUnitId: hashedSerial, cpuInfoText: piZero2WCpuInfo })).toEqual({ unitId: hashedSerial, shouldPersist: false });
+  });
+
+  test('prefers the persisted id when /proc/cpuinfo is unreadable', () => {
+    expect(resolveUnitId({ persistedUnitId: hashedSerial, cpuInfoText: '' })).toEqual({ unitId: hashedSerial, shouldPersist: false });
+  });
+
+  test('prefers the persisted id over a different serial', () => {
+    expect(resolveUnitId({ persistedUnitId: 'abcdef0123456789', cpuInfoText: piZero2WCpuInfo })).toEqual({ unitId: 'abcdef0123456789', shouldPersist: false });
+  });
+
+  test('replaces a persisted raw serial with its hash', () => {
+    expect(resolveUnitId({ persistedUnitId: '10000000a1b2c3d4', cpuInfoText: piZero2WCpuInfo })).toEqual({ unitId: hashedSerial, shouldPersist: true });
+  });
+
+  test('generates and persists a random id without a serial', () => {
+    const result = resolveUnitId({ persistedUnitId: null, cpuInfoText: nonPiCpuInfo });
+    expect(result.unitId).toMatch(/^[0-9a-f]{16}$/);
+    expect(result.shouldPersist).toBe(true);
   });
 });

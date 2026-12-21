@@ -29,7 +29,7 @@ Sent once immediately after connection. Contains the full server state.
 }
 ```
 
-`unitId` (additive) is the unit's stable identity: the Raspberry Pi serial (16 lowercase hex digits), or, on machines without one, a random id of the same shape generated once and kept in `babelpod.config.json`. It survives restarts and renaming, so clients can use it to recognise a unit; it also appears in `state.config.unitId`. It is read-only (`setConfig` ignores it). Clients should treat it as an opaque string and tolerate its absence on older servers.
+`unitId` (additive) is the unit's stable identity: the first 16 hex digits of the SHA-256 of the lowercase Raspberry Pi serial (the serial itself is never sent), or, on machines without one, a random id of the same shape. Either way it is computed once and kept in `babelpod.config.json`, so it cannot change later. It survives restarts and renaming, so clients can use it to recognise a unit; it also appears in `state.config.unitId`. It is read-only (`setConfig` ignores it). Clients should treat it as an opaque string and tolerate its absence on older servers.
 
 Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11).
 
@@ -354,7 +354,7 @@ BabelPod advertises itself via mDNS/Bonjour as `_babelpod._tcp` on the configure
 
 The TXT record carries `id=<unitId>`, the same value as `state.unitId`, so a client can recognise a unit before connecting (and keep recognising it if its display name or IP address changes). Older servers omit the key.
 
-On a fresh unit with no saved `displayName` and a stock hostname (`raspberrypi`, `localhost` or empty), the default display name is `AirSpin-XXXX`, where `XXXX` is the last four hex digits of `unitId`, uppercase. Any other hostname is used as before, and a display name set by the user is never replaced.
+On a fresh unit with no saved `displayName` and a stock hostname (`raspberrypi`, `airspin`, `localhost` or empty), the default display name is `AirSpin-XXXX`, where `XXXX` is the last four hex digits of `unitId`, uppercase. Any other hostname is used as before, and a display name set by the user is never replaced.
 
 ## Echo Detection
 
