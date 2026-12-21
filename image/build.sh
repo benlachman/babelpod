@@ -39,8 +39,9 @@ fi
   -c airspin.yaml \
   -B "$work_directory/build" \
   -- \
-  "image.name=airspin-$version" \
-  "airspin.version=$version"
+  "IGconf_image_name=airspin-$version" \
+  "IGconf_airspin_version=$version" \
+  "IGconf_airspin_source=$repository_root"
 
 raw_image=$(find "$work_directory/build" -name "airspin-$version.img" -print -quit)
 if [ -z "$raw_image" ]; then

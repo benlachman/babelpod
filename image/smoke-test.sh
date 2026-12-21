@@ -48,6 +48,7 @@ du -sh "$mount_point" 2>/dev/null
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
 check "node is 24.x" bash -c "chroot '$mount_point' /usr/local/bin/node --version | grep -q '^v24\.'"
+check "airtunes2 native binding loads under this node" chroot "$mount_point" /usr/local/bin/node -e "require('/opt/babelpod/node_modules/airtunes2/build/Release/airtunes')"
 check "airtunes2 loads under this node" chroot "$mount_point" /usr/local/bin/node -e "require('/opt/babelpod/node_modules/airtunes2')"
 check "babelpod.service is enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled babelpod.service)\" = enabled ]"
 check "babelpod.service sets BABELPOD_DATA_DIR=/data" grep -q '^Environment=BABELPOD_DATA_DIR=/data$' "$mount_point/etc/systemd/system/babelpod.service"

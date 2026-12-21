@@ -42,6 +42,14 @@ chroot "$rootfs" chown babelpod:babelpod /opt/babelpod
 # Production dependencies. The airtunes2 tarball's prebuilt addon may not match
 # this Node, in which case node-gyp compiles it here with the build tools.
 chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm install --omit=dev --no-audit --no-fund'
+# Newer npm (11.x) does not run dependency install scripts until approved, and
+# airtunes2's install script is what puts its native addon in place. Approve
+# that one package (not --all) and run its script.
+if chroot "$rootfs" npm install-scripts --help >/dev/null 2>&1; then
+  chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm install-scripts approve airtunes2'
+fi
+chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm rebuild airtunes2'
+test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node"
 
 # Drop the build tools: compilers, headers, npm and its caches
 chroot "$rootfs" apt-mark auto g++ make python3 git
