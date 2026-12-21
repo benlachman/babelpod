@@ -23,6 +23,29 @@ describe('writeFileAtomically', () => {
     expect(fs.readFileSync(target, 'utf8')).toBe('new');
   });
 
+  test('creates the file readable only by its owner', () => {
+    const target = path.join(directory, 'config.json');
+    writeFileAtomically(target, 'secret');
+    expect(fs.statSync(target).mode & 0o777).toBe(0o600);
+  });
+
+  test('a directory sync failure after the rename counts as success and warns', () => {
+    const target = path.join(directory, 'config.json');
+    fs.writeFileSync(target, 'old');
+    const warnings = [];
+    const syncSpy = jest.spyOn(fs, 'fsyncSync')
+      .mockImplementationOnce(() => {}) // the file itself
+      .mockImplementationOnce(() => { throw new Error('EIO'); }); // the directory
+    try {
+      expect(() => writeFileAtomically(target, 'new', { warn: (message) => warnings.push(message) })).not.toThrow();
+    } finally {
+      syncSpy.mockRestore();
+    }
+    expect(fs.readFileSync(target, 'utf8')).toBe('new');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('EIO');
+  });
+
   test('a failure before rename keeps the old file and removes the temporary file', () => {
     const target = path.join(directory, 'config.json');
     fs.writeFileSync(target, 'old');
