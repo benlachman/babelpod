@@ -30,7 +30,7 @@ const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyA
 const {
   SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
-const { validConfigSettings, VALIDATED_CONFIG_KEYS } = require('./lib/configSettings');
+const { validConfigSettings, rejectedSettingsMessage, VALIDATED_CONFIG_KEYS } = require('./lib/configSettings');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
@@ -1662,8 +1662,12 @@ io.on('connection', socket => {
 
     // Drop anything invalid (see validConfigSettings), keeping the previous value
     const validSettings = validConfigSettings(filtered, config);
+    const rejectedKeys = [];
     for (const key of VALIDATED_CONFIG_KEYS) {
-      if (key in filtered && !(key in validSettings)) delete filtered[key];
+      if (key in filtered && !(key in validSettings)) {
+        delete filtered[key];
+        rejectedKeys.push(key);
+      }
     }
 
     // allowedHosts must be an array of strings; ignore anything else
@@ -1671,9 +1675,18 @@ io.on('connection', socket => {
       const allowedHosts = normalizeAllowedHosts(filtered.allowedHosts);
       if (allowedHosts === null) {
         delete filtered.allowedHosts;
+        rejectedKeys.push('allowedHosts');
       } else {
         filtered.allowedHosts = allowedHosts;
       }
+    }
+
+    const rejectionMessage = rejectedSettingsMessage(rejectedKeys);
+    if (rejectionMessage) socket.emit('serverError', { message: rejectionMessage });
+    if (rejectionMessage && Object.keys(filtered).length === 0) {
+      // Nothing to save: only the sender's controls need to snap back
+      socket.emit('config', publicConfig());
+      return;
     }
 
     if (!saveConfig(filtered)) {

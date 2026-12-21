@@ -274,6 +274,8 @@ The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. 
 
 Invalid values are **rejected, never clamped**: that key is ignored and the previous value is kept; other valid keys in the same payload still apply. "Number" means a finite JSON number (no strings, `null`, `NaN`). Clients should enforce the same ranges before sending.
 
+**Rejection feedback.** When a payload has one or more rejected keys, the sending socket (only) receives a single `serverError` whose `message` names each rejected setting and its rule, e.g. `Noise floor must be from −90 to −30 dB and at least 3 dB below the silence threshold; not saved.` (several keys: `Not saved: <rule>; <rule>.`). Valid keys in the same payload are still saved and broadcast as usual. If nothing in the payload could be saved, nothing is written and no `status` is sent; only the sender receives a `config` event with the stored values so its controls snap back, and other clients receive nothing.
+
 | Key | Rule |
 | --- | --- |
 | `displayName` | string, at most 64 characters (empty allowed) |
@@ -293,7 +295,7 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 
 **Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load the same rule applies; a broken pair falls back to the defaults (−43 / −62) with a warning per key.
 
-**Behavior change on load.** Every rule in this table also applies when `babelpod.config.json` loads (previously only some auto-off keys were checked). An invalid value falls back to its default **in memory only**, with one warning per key; the file is not rewritten because of it and changes only when a client next saves settings. A rejected `setConfig` value is silently ignored (no error event); clients should enforce these ranges.
+**Behavior change on load.** Every rule in this table also applies when `babelpod.config.json` loads (previously only some auto-off keys were checked). An invalid value falls back to its default **in memory only**, with one warning per key; the file is not rewritten because of it and changes only when a client next saves settings. 
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
