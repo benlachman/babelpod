@@ -12,6 +12,7 @@ loop_device=
 failures=0
 
 cleanup() {
+  umount "$mount_point/mnt" 2>/dev/null || true
   umount "$boot_mount_point" 2>/dev/null || true
   umount "$mount_point" 2>/dev/null || true
   [ -n "$loop_device" ] && losetup --detach "$loop_device"
@@ -76,18 +77,27 @@ check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"
 # The first-boot hostname suffix must match the app's derivation (unit id = first
 # 16 hex of sha256(lowercase serial); suffix = its last 4 characters).
 reference_script="require('crypto').createHash('sha256').update(process.argv[1].toLowerCase()).digest('hex').slice(0, 16).slice(-4)"
-library_script="require('/opt/babelpod/lib/unitIdentity.js').deriveUnitId(process.argv[1]).slice(-4)"
+# Serials go in through a bind mount over the image's /mnt (the root is read-only)
+cpuinfo_directory=$scratch_directory/cpuinfo
+mkdir "$cpuinfo_directory"
+mount --bind "$cpuinfo_directory" "$mount_point/mnt"
+cli=/opt/babelpod/lib/unitIdentity.js
+check "lib/unitIdentity.js (with its CLI) is in the image" grep -q -- '--hostname-suffix' "$mount_point$cli"
 for serial in 100000001234abcd 00000000DEADBEEF 10000000ABCDEF01 ffffffffffffffff; do
-  from_script=$(chroot "$mount_point" /usr/local/sbin/airspin-set-hostname --shell-suffix-for "$serial" 2>&1)
+  printf 'Hardware\t: BCM2835\nSerial\t\t: %s\n' "$serial" > "$cpuinfo_directory/cpuinfo"
+  from_shell=$(chroot "$mount_point" /usr/local/sbin/airspin-set-hostname --shell-suffix-for "$serial" 2>&1)
   from_reference=$(chroot "$mount_point" /usr/local/bin/node -p "$reference_script" "$serial" 2>&1)
-  check "hostname suffix for $serial matches the reference derivation ($from_script)" test "$from_script" = "$from_reference"
-  if [ -f "$mount_point/opt/babelpod/lib/unitIdentity.js" ]; then
-    from_library=$(chroot "$mount_point" /usr/local/bin/node -p "$library_script" "$serial" 2>&1)
-    check "hostname suffix for $serial matches lib/unitIdentity.js ($from_library)" test "$from_script" = "$from_library"
-  else
-    echo "skip  lib/unitIdentity.js is not in this build (waiting for PR 43)"
-  fi
+  from_cli=$(chroot "$mount_point" /usr/local/bin/node "$cli" --hostname-suffix --cpuinfo /mnt/cpuinfo 2>&1)
+  from_script=$(chroot "$mount_point" /usr/local/sbin/airspin-set-hostname --suffix-from-cpuinfo /mnt/cpuinfo 2>&1)
+  check "shell suffix for $serial matches the reference derivation ($from_shell)" test "$from_shell" = "$from_reference"
+  check "unitIdentity CLI for $serial matches the reference ($from_cli)" test "$from_cli" = "$from_reference"
+  check "airspin-set-hostname (through the CLI) for $serial matches the CLI ($from_script)" test "$from_script" = "$from_cli"
 done
+printf 'Serial\t\t: 0000000000000000\n' > "$cpuinfo_directory/cpuinfo"
+chroot "$mount_point" /usr/local/bin/node "$cli" --hostname-suffix --cpuinfo /mnt/cpuinfo >/dev/null 2>&1
+check "the CLI exits 1 on an all-zero serial" test "$?" -eq 1
+check "airspin-set-hostname leaves the hostname alone on an all-zero serial" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --suffix-from-cpuinfo /mnt/cpuinfo"
+umount "$mount_point/mnt"
 check "an all-zero serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 0000000000000000"
 check "a short serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 1234"
 check "seed-config runs as the service user" bash -c "grep -q '^ExecStartPre=/usr/local/sbin/airspin-seed-config' '$mount_point/etc/systemd/system/babelpod.service'"
