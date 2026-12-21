@@ -870,7 +870,9 @@ inputGainStage.pipe(duplicator);
 
 // A slider drag sends many setInputGain events: apply and broadcast each one,
 // but write the config file only once the value has settled.
-const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+const inputGainSave = createDebouncedSave((inputGainDb) => {
+  if (!saveConfig({ inputGainDb })) io.emit('serverError', { message: 'Input gain could not be saved.' });
+}, 500);
 
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {

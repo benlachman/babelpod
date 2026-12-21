@@ -631,6 +631,19 @@ describe('Socket.IO API Contract', () => {
       }
     });
 
+    test('a rejected pair is reported even when other keys in the payload saved', async () => {
+      client = await connectClient();
+      await becomeOwner(client);
+      const received = collectEvents(client, ['serverError', 'status', 'config']);
+      client.emit('setConfig', { defaultVolume: 62, autoOffSilenceThresholdDb: -60, autoOffNoiseFloorDb: -58 });
+      await sleep(300);
+      const errors = received.filter((event) => event.eventName === 'serverError');
+      expect(errors).toHaveLength(1);
+      expect(errors[0].data.message).toMatch(/^Not saved: Silence threshold must be .*; Noise floor must be .*\.$/);
+      expect(received.some((event) => event.eventName === 'status' && event.data.message === 'Settings saved')).toBe(true);
+      expect(received.filter((event) => event.eventName === 'config').pop().data.defaultVolume).toBe(62);
+    });
+
     test('a rejected allowedHosts value is reported', async () => {
       client = await connectClient();
       await becomeOwner(client);
@@ -1032,6 +1045,24 @@ describe('BABELPOD_DATA_DIR', () => {
     const reconnected = await waitForEvent(second, 'state');
     expect(reconnected.config.defaultVolume).toBe(originalVolume);
     second.disconnect();
+    socket.disconnect();
+    await server.stop();
+  }, 20000);
+
+  unlessRoot('a failed input gain save sends a serverError', async () => {
+    const dataDirectory = makeRoot();
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    const socket = await connectClient({}, TEST_PORT + 1);
+    await becomeOwner(socket);
+    fs.chmodSync(dataDirectory, 0o500);
+    try {
+      const errorPromise = waitForEvent(socket, 'serverError', 4000);
+      socket.emit('setInputGain', { db: 6 });
+      expect((await errorPromise).message).toBe('Input gain could not be saved.');
+    } finally {
+      fs.chmodSync(dataDirectory, 0o700);
+    }
     socket.disconnect();
     await server.stop();
   }, 20000);
