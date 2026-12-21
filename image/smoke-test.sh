@@ -167,8 +167,9 @@ tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev 
 # (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
 perl_modules=$(for script in $perl_scripts; do
   grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '{ print $2 }'; done | sort -u)
-missing_modules=$(for module in $perl_modules; do
-  chroot "$mount_point" /usr/bin/perl -e "require $module" >/dev/null 2>&1 || echo "$module"; done)
+# shellcheck disable=SC2016,SC2086 # perl code in single quotes; one argument per module
+missing_modules=$(chroot "$mount_point" /usr/bin/perl -e 'for (@ARGV) { (my $file = "$_.pm") =~ s{::}{/}g;
+  next if eval { require $file; 1 }; print "$_\n"; print STDERR "  $_: ", (split /\n/, $@)[0], "\n" }' $perl_modules)
 perl_failures=$(for module in $missing_modules; do
   grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module\b" $perl_scripts; done | sort -u)
 echo "Perl modules not in perl-base: ${missing_modules:-none}" | paste -sd' '
