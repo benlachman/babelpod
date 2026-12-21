@@ -368,7 +368,7 @@ describe('Socket.IO API Contract', () => {
   describe('Input control', () => {
     test('setInput to void emits input event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const inputPromise = waitForEvent(client, 'input');
       client.emit('setInput', { id: 'void' });
@@ -398,7 +398,7 @@ describe('Socket.IO API Contract', () => {
   describe('Output control', () => {
     test('setOutput emits output event with ids array', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const outputPromise = waitForEvent(client, 'output');
       client.emit('setOutput', { ids: [] });
@@ -481,7 +481,7 @@ describe('Socket.IO API Contract', () => {
   describe('Volume control', () => {
     test('setVolume emits volume event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const volumePromise = waitForEvent(client, 'volume');
       client.emit('setVolume', { value: 75 });
@@ -491,7 +491,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setVolume with non-number is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setVolume', { value: 'loud' });
       await expect(
@@ -636,7 +636,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume for an unknown output id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 50 });
       await expect(
@@ -646,7 +646,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume with a non-number value is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 'loud' });
       await expect(
@@ -657,6 +657,7 @@ describe('Socket.IO API Contract', () => {
     test('setOutputVolume clamps to 0-100 and broadcasts an integer outputVolume', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const capable = state.outputs.find(o => typeof o.volume === 'number');
       if (!capable) {
@@ -682,7 +683,7 @@ describe('Socket.IO API Contract', () => {
   describe('Config', () => {
     test('setConfig emits config and status events', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { defaultVolume: 60 });
@@ -709,7 +710,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig persists and sanitizes per-speaker default volumes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', {
@@ -850,7 +851,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig accepts autoOffIdleEnabled and autoOffIdleMinutes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -861,7 +862,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores a silence threshold outside -90..-20 dBFS', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffSilenceThresholdDb: -50 });
@@ -876,7 +877,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates autoOffNoiseFloorDb', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -923,7 +924,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates every other scalar key by type and range', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -961,7 +962,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig rejects allowedHosts with too many entries, long names or odd characters', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
       const goodPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { allowedHosts: ['music.example.home', '[::1]:3000'] });
       expect((await goodPromise).allowedHosts).toEqual(['music.example.home', '::1']);
@@ -985,7 +986,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -1039,7 +1040,7 @@ describe('Socket.IO API Contract', () => {
   describe('Payload validation', () => {
     test('setInput with missing id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setInput', {});
       await expect(
@@ -1049,7 +1050,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutput with non-array ids is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutput', { ids: 'not-an-array' });
       await expect(

@@ -1409,7 +1409,12 @@ discoveryWatchdog.start();
 // ============ Advertise BabelPod service
 let advertise = null;
 const advertisedName = () => config.displayName || hostname().replace('.local', '');
+// BABELPOD_DISABLE_MDNS_ADVERTISE=1 (tests and development) skips only this
+// advertisement, so a test server is not announced on the LAN; AirPlay
+// discovery still runs. Any other value, or none, advertises as usual.
+const advertisingDisabled = process.env.BABELPOD_DISABLE_MDNS_ADVERTISE === '1';
 function advertiseService() {
+  if (advertisingDisabled) return;
   try {
     const p = Number(process.env.BABEL_PORT || 3000);
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
@@ -1441,7 +1446,8 @@ function updateAdvertisementTxtRecord() {
     log.error("Error updating the advertisement's TXT record:", err);
   }
 }
-advertiseService();
+if (advertisingDisabled) log.info('[mdns] Not advertising _babelpod._tcp (BABELPOD_DISABLE_MDNS_ADVERTISE=1)');
+else advertiseService();
 
 // =======================
 // 9) Sync outputs
