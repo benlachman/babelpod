@@ -35,18 +35,25 @@ This blocks cross-site WebSocket hijacking on its own, needs no client change, a
   - Per-client rather than one per-unit token, so the owner can revoke one lost phone without re-pairing every other client. (Decided.)
 - **Socket.IO:** the client sends the token in the handshake `auth` payload (`io(url, { auth: { token } })`; the Swift client's `connect(withPayload:)`). A connection without a valid token is refused with `connect_error` and message `unauthorized`. Hashes are compared in constant time.
 - **HTTP API (`/api/*`, future):** `Authorization: Bearer <token>`.
-- **Web UI:** after pairing, the token is kept in an `HttpOnly`, `SameSite=Strict` cookie, and the server accepts that cookie at the Socket.IO handshake. The page's JavaScript never sees the token.
+- **Web UI:** after pairing, the token is kept in an `HttpOnly`, `SameSite=Strict` cookie, and the server accepts that cookie at the Socket.IO handshake. The page's JavaScript never sees the token. The cookie is not `Secure`, because there is no TLS on the LAN (see [Later: TLS](#later-tls)).
 - **Revocation:** a new `revokeClient` event and a list of clients in settings (iOS and web, for feature parity). Factory reset clears all clients.
 
 ### 3. How a client gets a token
 
-**During first-boot setup (iOS app).** The iOS app provisions Wi-Fi over the SoftAP captive portal (see `docs/firmware-image.md`). The provisioning API's final step returns the first client token to the app. Only someone who joined the `AirSpin-XXXX` network during setup can get it. The setup network is WPA2 with a per-unit password printed on the box's label, next to a Wi-Fi QR code, so only someone holding the box can join it (see `docs/firmware-image.md`).
+**During setup (iOS app).** The iOS app provisions Wi-Fi over the SoftAP captive portal (see `docs/firmware-image.md`). The setup network is WPA2 with a per-unit password printed on the box's label, next to a Wi-Fi QR code.
+
+The label alone doesn't prove someone is at the box. The password survives factory reset, and the box re-enters setup mode on its own after 5 minutes without a saved network. So the provisioning API also requires physical presence:
+
+- **Never provisioned** (straight out of the carton, no client has ever paired): the provisioning API's final step returns the first client token without a button press. The box is in the buyer's hands, and asking for a press here would only add a setup step.
+- **Provisioned before** (it has had Wi-Fi credentials or a paired client, including after a factory reset): the final step returns a token, and accepts new Wi-Fi credentials, only after a short press of the box's button during the same setup session. The app asks for the press, and the LED shows it's waiting. Otherwise anyone who has seen the label, or who comes within range while the router is down, could take over the box.
+- **Recording it:** whether the box was ever provisioned is stored in `/data`; factory reset sets it back to "provisioned before", never to "never provisioned".
 
 **Adding a client later: pairing window.** A short press of the box's button (the same GPIO button whose long hold does factory reset) opens a 2-minute pairing window, shown by the status LED. While it's open:
 
 - `POST /api/pair` with `{ "label": "..." }` returns a new token. Outside the window it returns `403`.
 - The web UI shows "Press the button on your AirSpin" with the request pending, and picks up the token once it's pressed.
-- One token per request, and requests are rate-limited (5 a minute).
+- One token per button press, and requests are rate-limited (5 a minute).
+- **Accepted risk:** the window is first-come on the LAN. Anyone who sends `POST /api/pair` during those 2 minutes gets the token, not necessarily the person who pressed the button. The exposure is small: 2 minutes, one token per press, someone already on the LAN. The new client shows up in the client list with its label and creation time, so the owner can spot it and revoke it.
 
 **After launch: approve from an already-paired client.** The new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach. Launch ships with the button only. (Decided.)
 
