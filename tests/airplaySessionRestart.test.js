@@ -303,6 +303,17 @@ describe('session supervisor with a fake discovery (#59)', () => {
       expect(world.silentOutputs()).toEqual([]);
     });
 
+    test('never stops a session that is ready on the receiver\'s current address', () => {
+      const world = queueSecondRestart();
+      // During the wait the receiver is on another address, where a session is already streaming
+      world.devices = world.devices.map(device => ({ ...device, host: '10.0.0.9' }));
+      world.active.add('10.0.0.9:7000');
+      world.ready.add('10.0.0.9:7000');
+      world.advance(2000);
+      expect(world.stopped).not.toContain('10.0.0.9:7000');
+      expect(world.ready.has('10.0.0.9:7000')).toBe(true);
+    });
+
     test('reports and deselects when the receiver vanished during the wait', () => {
       const world = queueSecondRestart();
       world.advance(1000);
