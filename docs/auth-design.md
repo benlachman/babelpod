@@ -46,7 +46,7 @@ The label alone doesn't prove someone is at the box. The password survives facto
 
 - **Never provisioned** (straight out of the carton, no client has ever paired): the provisioning API's final step returns the first client token without a button press. The box is in the buyer's hands, and asking for a press here would only add a setup step.
 - **Provisioned before** (it has had Wi-Fi credentials or a paired client, including after a factory reset): the final step returns a token, and accepts new Wi-Fi credentials, only after a short press of the box's button during the same setup session. The app asks for the press, and the LED shows it's waiting. Otherwise anyone who has seen the label, or who comes within range while the router is down, could take over the box.
-- **Recording it:** whether the box was ever provisioned is stored in `/data`; factory reset sets it back to "provisioned before", never to "never provisioned".
+- **Recording it:** a "provisioned before" marker is written next to the setup-network password file, which factory reset keeps. A reset box therefore still counts as provisioned before; only the factory test jig can make a box "never provisioned".
 
 **Adding a client later: pairing window.** A short press of the box's button (the same GPIO button whose long hold does factory reset) opens a 2-minute pairing window, shown by the status LED. While it's open:
 
