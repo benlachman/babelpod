@@ -14,9 +14,11 @@ set -uo pipefail
 # scales with the partition.
 root_used_limit_mib=526
 
-# Files that mention a tool this image removed (docs/baselines.md) but don't need it.
-# Each line: a path in the image, then why it is fine. Anything else found fails.
+# Files that need full perl or mention a tool this image removed (docs/baselines.md) but
+# are fine without it. Each line: a path in the image, then why. Anything else found fails.
 removed_tool_allowlist='
+/usr/sbin/alsa-info diagnostics script; runs lspci and lsusb only if they are installed
+/usr/lib/modules/*/dtb/overlays/README documentation of overlay parameters, not a call
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
@@ -160,10 +162,19 @@ search_paths=("$mount_point"/var/lib/dpkg/info "$mount_point"/usr/bin "$mount_po
 maintainer_scripts=$(find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$')
 perl_scripts=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
 tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
-echo "Perl scripts: ${perl_scripts:-none}"
-echo "Files naming a removed tool: ${tool_mentions:-none}"
-unexplained=$(printf '%s\n' $perl_scripts $tool_mentions | sed "s|^$mount_point||" | sort -u | while read -r path; do
-  [ -n "$path" ] && ! printf '%s\n' "$removed_tool_allowlist" | awk '{ print $1 }' | grep -qxF "$path" && echo "$path"; done)
+# A perl script is fine if it compiles (perl -c, which loads its modules) with perl-base alone
+perl_failures=$(for script in $perl_scripts; do
+  chroot "$mount_point" /usr/bin/perl -c "${script#"$mount_point"}" >/dev/null 2>&1 || echo "$script"; done)
+echo "Perl scripts ($(echo "$perl_scripts" | grep -c .), each compiled with perl-base):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
+echo "Of those, failing to compile:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
+echo "Files naming a removed tool:"; echo "${tool_mentions:-none}" | sed "s|^$mount_point|  |"
+unexplained=$(printf '%s\n' $perl_failures $tool_mentions | sed "s|^$mount_point||" | sort -u | while read -r path; do
+  allowed=no
+  while read -r pattern _; do
+    # shellcheck disable=SC2053 # the allowlist holds glob patterns
+    [ -n "$pattern" ] && [[ $path == $pattern ]] && allowed=yes
+  done <<< "$removed_tool_allowlist"
+  [ -n "$path" ] && [ "$allowed" = no ] && echo "$path"; done | paste -sd' ')
 check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
