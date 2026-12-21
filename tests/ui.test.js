@@ -503,7 +503,7 @@ describe('Web UI — settings ranges match the server', () => {
     field('settingsAutoOffIdleEnabled').checked = false;
     save();
     expect(setConfigEvents()).toHaveLength(1);
-    expect(setConfigEvents()[0].data.autoOffIdleMinutes).toBe(30);
+    expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffIdleMinutes');
   });
 
   test('the server serverError for the save appears beside the form and re-enables Save', () => {
@@ -555,5 +555,86 @@ describe('Web UI — settings ranges match the server', () => {
     expect(setConfigEvents()[0].data.defaultVolume).toBe(70);
     expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffNoiseFloorDb');
     expect(field('settingsError').textContent).toBe('');
+  });
+
+  describe('untouched stored values', () => {
+    const loadStored = (stored) => fire('config', { ...config, ...stored });
+
+    test('a stored 300 silence minutes shows as is with a hint and a name change saves only the name', () => {
+      loadStored({ autoOffSilenceMinutes: 300 });
+      expect(field('settingsAutoOffMinutes').value).toBe('300');
+      expect(field('settingsAutoOffMinutesHint').textContent)
+        .toBe('Stored value 300 is outside 1\u2013240; it stays until you change it');
+      field('settingsDisplayName').value = 'Kitchen Pi';
+      save();
+      expect(setConfigEvents()).toHaveLength(1);
+      const sent = setConfigEvents()[0].data;
+      expect(sent.displayName).toBe('Kitchen Pi');
+      expect(sent).not.toHaveProperty('autoOffSilenceMinutes');
+      expect(field('settingsError').textContent).toBe('');
+    });
+
+    test('a stored 0.5 minutes, unchanged, is not sent', () => {
+      loadStored({ autoOffSilenceMinutes: 0.5 });
+      save();
+      expect(setConfigEvents()).toHaveLength(1);
+      expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffSilenceMinutes');
+    });
+
+    test('a stored long name, unchanged, does not block a save and is not sent', () => {
+      loadStored({ displayName: 'n'.repeat(80) });
+      expect(field('settingsDisplayNameHint').style.display).toBe('');
+      field('settingsDefaultVolume').value = '65';
+      save();
+      expect(setConfigEvents()).toHaveLength(1);
+      expect(setConfigEvents()[0].data).not.toHaveProperty('displayName');
+      expect(setConfigEvents()[0].data.defaultVolume).toBe(65);
+    });
+
+    test('a stored volume of 150, unchanged, is not sent', () => {
+      loadStored({ defaultVolume: 150 });
+      expect(field('settingsDefaultVolumeHint').textContent).toContain('Stored value 150 is outside 0\u2013100');
+      save();
+      expect(setConfigEvents()[0].data).not.toHaveProperty('defaultVolume');
+    });
+
+    test('an unchanged stored autoconnect threshold is not replaced by the mode default', () => {
+      loadStored({ autoconnectThreshold: 0.3 });
+      save();
+      expect(setConfigEvents()[0].data).not.toHaveProperty('autoconnectThreshold');
+      fire('config', { ...config, autoconnectThreshold: 0.3 });
+      field('settingsInputMode').value = 'line';
+      save();
+      expect(setConfigEvents()[1].data.autoconnectThreshold).toBe(0.0005);
+    });
+  });
+
+  test('a failed save focuses the first invalid field', () => {
+    field('settingsAutoOffMinutes').value = '0';
+    field('settingsAutoOffNoiseFloorDb').value = '-10';
+    save();
+    expect(document.activeElement).toBe(field('settingsAutoOffMinutes'));
+  });
+
+  test('the pair notice shows only while auto-off is enabled', () => {
+    fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 });
+    expect(field('autoOffPairNotice').style.display).toBe('');
+    field('settingsAutoOffEnabled').checked = false;
+    field('settingsAutoOffEnabled').dispatchEvent(new window.Event('change'));
+    expect(field('autoOffPairNotice').style.display).toBe('none');
+    field('settingsAutoOffEnabled').checked = true;
+    field('settingsAutoOffEnabled').dispatchEvent(new window.Event('change'));
+    expect(field('autoOffPairNotice').style.display).toBe('');
+  });
+
+  test('only a "not saved" serverError answers a pending save', () => {
+    field('settingsDisplayName').value = 'New';
+    save();
+    fire('serverError', { message: 'Input gain could not be saved.' });
+    expect(field('saveSettingsButton').textContent).toBe('Saving...');
+    expect(field('settingsError').textContent).toBe('');
+    fire('serverError', { message: 'Not saved: Default volume must be from 0 to 100; Idle minutes must be a whole number from 15 to 240.' });
+    expect(field('saveSettingsButton').textContent).toBe('Save Settings');
+    expect(field('settingsError').textContent).toContain('Not saved:');
   });
 });
