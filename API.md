@@ -138,6 +138,11 @@ Error message from the server.
 { "message": "Failed to switch input: Device or resource busy" }
 ```
 
+**AirPlay pairing failures.** When an AirPlay receiver refuses to pair (it wants a code or password, rejects pairing, or answers the session with 401/403/470), the server emits one `serverError` naming the speaker and what to change, then deselects it. No new events: clients see the `serverError` followed by an `output` broadcast without that speaker's id (for a stereo pair, the pair's id), plus the usual `volume` update. Messages (`<Speaker>` is the output name without the "- AirPlay" suffix):
+
+- `"<Speaker> needs a code or password to accept AirPlay from AirSpin. In the Home app, set Speakers & TV access to 'Everyone' or 'Anyone on the same network', or remove the password."`
+- For receivers advertising `acl=1` in their TXT record: `"<Speaker> is set to 'Only people sharing this home', which AirSpin can't join. In the Home app, set Speakers & TV access to 'Everyone' or 'Anyone on the same network'."`
+
 ## Client to Server Events
 
 All commands require session ownership. If a non-owner sends a command, it is silently ignored. Use `takeover` to claim ownership.

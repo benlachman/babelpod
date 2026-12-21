@@ -3,7 +3,7 @@
  * These tests don't require hardware and test pure logic functions
  */
 
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, outputForDevice, PAIRING_FAILURE_STATUSES, pairingFailureMessage, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
 
 describe('BabelPod Utility Functions', () => {
   describe('resolveDefaultInputId', () => {
@@ -145,6 +145,38 @@ describe('BabelPod Utility Functions', () => {
 
     test('should fall back to the key for an unknown receiver', () => {
       expect(outputNameForDevice(outputs, '192.168.1.99:7000')).toBe('192.168.1.99:7000');
+    });
+  });
+
+  describe('pairing failures', () => {
+    const outputs = buildUnifiedOutputs([], [
+      { name: 'Kitchen', stereo: null, host: '192.168.1.10', port: 7000, txt: ['acl=1'] },
+      { name: 'Living Room', stereo: 'Living Room', host: '192.168.1.11', port: 7000 },
+      { name: 'Living Room (2)', stereo: 'Living Room', host: '192.168.1.12', port: 7000 }
+    ]);
+
+    test('should find the output, or the whole stereo pair, a receiver belongs to', () => {
+      expect(outputForDevice(outputs, '192.168.1.10:7000').uiId).toBe('air:Kitchen');
+      expect(outputForDevice(outputs, '192.168.1.12:7000').uiId).toBe('airpair:Living Room');
+      expect(outputForDevice(outputs, '192.168.1.99:7000')).toBeUndefined();
+    });
+
+    test('should cover the statuses that mean the receiver will not accept us', () => {
+      expect(PAIRING_FAILURE_STATUSES).toEqual(['need_password', 'pair_failed', 'auth_required']);
+    });
+
+    test('should name the speaker and what to change for a code or password', () => {
+      expect(pairingFailureMessage('Living Room - AirPlay Stereo', ['features=0x1']))
+        .toBe("Living Room needs a code or password to accept AirPlay from AirSpin. In the Home app, set Speakers & TV access to 'Everyone' or 'Anyone on the same network', or remove the password.");
+    });
+
+    test('should explain that a speaker set to Only people sharing this home cannot be joined', () => {
+      expect(pairingFailureMessage('Kitchen - AirPlay', ['acl=1']))
+        .toBe("Kitchen is set to 'Only people sharing this home', which AirSpin can't join. In the Home app, set Speakers & TV access to 'Everyone' or 'Anyone on the same network'.");
+    });
+
+    test('should treat a missing TXT record like any other speaker', () => {
+      expect(pairingFailureMessage('Kitchen - AirPlay', undefined)).toMatch(/needs a code or password/);
     });
   });
 
@@ -785,6 +817,17 @@ describe('arecord Spawn Arguments (source validation)', () => {
 
   test('should capture stereo 16-bit at 44100Hz', () => {
     expect(source).toMatch(/spawn\("arecord".*"-c",\s*"2".*"-f",\s*"S16_LE".*"-r",\s*"44100"/s);
+  });
+});
+
+describe('AirPlay pairing failures (source validation)', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+
+  test('should handle pairing failure statuses from the AirPlay sender by deselecting the speaker', () => {
+    expect(source).toMatch(/airtunes\.on\('device'.*PAIRING_FAILURE_STATUSES\.includes\(status\)\).*deselectSpeakerThatRefusedPairing/s);
+    expect(source).toMatch(/function deselectSpeakerThatRefusedPairing.*pairingFailureMessage.*syncOutputs\(selectedOutputs\.filter.*io\.emit\('output'/s);
   });
 });
 

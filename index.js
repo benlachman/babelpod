@@ -22,7 +22,7 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, outputForDevice, PAIRING_FAILURE_STATUSES, pairingFailureMessage, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
@@ -255,7 +255,31 @@ function settlePendingAirplayHosts() {
   availableAirplayOutputs = settled;
   updateAllOutputs();
 }
+// A receiver that demands a code or password (or only accepts its own home)
+// can never stream, and would otherwise stay selected and silent. Tell the user
+// what to change and deselect it, taking its stereo partner with it. Both
+// receivers of a pair report the failure; the second finds the pair already gone.
+function deselectSpeakerThatRefusedPairing(deviceKey, status) {
+  if (!activeAirPlayDevices.includes(deviceKey)) return;
+  const output = outputForDevice(unifiedOutputs, deviceKey);
+  const outputName = output ? output.name : deviceKey;
+  const device = output?.devices.find(({ host, port }) => `${host}:${port}` === deviceKey);
+  log.warn(`AirPlay receiver refused pairing (${status}): ${outputName} (${deviceKey})`);
+  io.emit('serverError', { message: pairingFailureMessage(outputName, device?.txt) });
+  if (output && selectedOutputs.includes(output.uiId)) {
+    syncOutputs(selectedOutputs.filter(id => id !== output.uiId));
+    io.emit('output', { ids: selectedOutputs });
+    volume = computeGroupVolume();
+    io.emit('volume', { value: volume });
+  } else {
+    activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
+  }
+}
 airtunes.on('device', (deviceKey, status) => {
+  if (PAIRING_FAILURE_STATUSES.includes(status)) {
+    deselectSpeakerThatRefusedPairing(deviceKey, status);
+    return;
+  }
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
   // same turn. One still listed after that dropped on its own.
