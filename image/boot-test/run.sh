@@ -12,7 +12,7 @@ set -euo pipefail
 image_path=${1:?usage: run.sh <image or image.xz> <output directory>}
 output_directory=$(mkdir -p "${2:?output directory required}" && cd "$2" && pwd)
 boot_test_directory=$(cd "$(dirname "$0")" && pwd)
-timeout_seconds=${BOOT_TEST_TIMEOUT_SECONDS:-2400}
+timeout_seconds=${BOOT_TEST_TIMEOUT_SECONDS:-1800}
 scratch_directory=$(mktemp -d)
 loop_device=
 trap 'mountpoint -q "$scratch_directory/root" && umount "$scratch_directory/root"; mountpoint -q "$scratch_directory/boot" && umount "$scratch_directory/boot"; [ -z "$loop_device" ] || losetup --detach "$loop_device"; rm -rf --one-file-system "$scratch_directory"' EXIT
@@ -42,8 +42,8 @@ device_tree=$(find "$scratch_directory/boot" -name "$device_tree" | head -n 1)
 [ -n "$kernel" ] && [ -n "$device_tree" ] || { echo "no kernel8.img or device tree on the boot partition" >&2; exit 1; }
 cp "$kernel" "$scratch_directory/kernel8.img"
 cp "$device_tree" "$scratch_directory/device-tree.dtb"
-# Root device as the emulated SD card names it; the console goes to the emulated UART
-kernel_command_line="$(sed -E 's#root=[^ ]+#root=/dev/mmcblk0p2#' "$scratch_directory/boot/cmdline.txt" | tr -d '\n') console=ttyAMA0,115200 rootwait"
+# Root device as the emulated SD card names it; the console goes to the emulated PL011 UART (ttyAMA1 in the Pi device tree; ttyAMA0 is Bluetooth)
+kernel_command_line="$(sed -E 's#root=[^ ]+#root=/dev/mmcblk0p2#' "$scratch_directory/boot/cmdline.txt" | tr -d '\n') console=ttyAMA1,115200 rootwait"
 
 install -d "$scratch_directory/root/usr/local/lib/airspin-boot-test"
 install -m 0755 "$boot_test_directory/guest/airspin-boot-test" "$boot_test_directory/guest/api-check.js" "$boot_test_directory/guest/probe.js" "$scratch_directory/root/usr/local/lib/airspin-boot-test/"
