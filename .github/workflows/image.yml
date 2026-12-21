@@ -43,19 +43,15 @@ jobs:
           sudo apt-get update
           start=$(date +%s)
           image/build.sh "${{ steps.version.outputs.value }}"
-          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" |        run: |
-          set -o pipefail
-          sudo image/smoke-test.sh  | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test
         run: |
           set -o pipefail
-          sudo image/smoke-test.sh "image/work/airspin-${{ steps.version.outputs.value }}.img.xz" | tee -a | tee -a "$GITHUB_STEP_SUMMARY""$GITHUB_STEP_SUMMARY"
+          sudo image/smoke-test.sh "image/work/airspin-${{ steps.version.outputs.value }}.img.xz" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Image size
-        run: ls -lh image/work/*.img.xz |        run: |
-          set -o pipefail
-          sudo image/smoke-test.sh  | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ls -lh image/work/*.img.xz | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
