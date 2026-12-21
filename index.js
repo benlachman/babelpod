@@ -25,7 +25,7 @@ const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = requ
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
-const { migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
+const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
@@ -48,10 +48,19 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // 1b) Instance configuration
 // =======================
 // BABELPOD_DATA_DIR holds the config file and Matter credentials (default: the app directory)
-const DATA_DIR = process.env.BABELPOD_DATA_DIR ? path.resolve(process.env.BABELPOD_DATA_DIR) : __dirname;
-fs.mkdirSync(DATA_DIR, { recursive: true });
-migrateLegacyData(__dirname, DATA_DIR, log);
-removeStaleTemporaryFiles(DATA_DIR, log);
+// Unset: the app directory, exactly as before.
+let DATA_DIR = __dirname;
+if (process.env.BABELPOD_DATA_DIR) {
+  try {
+    DATA_DIR = prepareDataDirectory(process.env.BABELPOD_DATA_DIR);
+    log.info(`Data directory: ${DATA_DIR}`);
+    migrateLegacyData(__dirname, DATA_DIR, log);
+    removeStaleTemporaryFiles(DATA_DIR, log);
+  } catch (error) {
+    console.error(`Fatal: ${error.message}`);
+    process.exit(1);
+  }
+}
 const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
@@ -92,10 +101,23 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 
+function quarantineCorruptConfig() {
+  const corruptPath = `${CONFIG_PATH}.corrupt`;
+  try {
+    fs.renameSync(CONFIG_PATH, corruptPath);
+    console.error(`Corrupt config file moved to ${corruptPath}`);
+  } catch (error) {
+    console.error(`Could not set aside the corrupt config file: ${error.message}`);
+  }
+}
+
 function loadConfig() {
   try {
     const data = fs.readFileSync(CONFIG_PATH, 'utf8');
     const parsed = JSON.parse(data);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('config file is not a JSON object');
+    }
     // Only keep known fields; drop legacy keys
     const clean = {};
     for (const key of Object.keys(DEFAULT_CONFIG)) {
@@ -109,6 +131,8 @@ function loadConfig() {
       console.log("No config file found, using defaults");
     } else {
       console.error("Error reading config file, using defaults:", error.message);
+      // Keep the unreadable file (one copy) so the next save can't destroy it
+      if (error instanceof SyntaxError) quarantineCorruptConfig();
     }
     config = { ...DEFAULT_CONFIG };
   }
@@ -123,7 +147,7 @@ function saveConfig(partial) {
   const updatedConfig = { ...config, ...clean };
   let saved = false;
   try {
-    writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2));
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2), console);
     // Only adopt the new values once they are on disk
     config = updatedConfig;
     saved = true;
@@ -597,7 +621,7 @@ async function commissionTurntablePlug(pairingCode) {
   if (!plugController) plugController = createPlugController();
   try {
     await plugController.commission(pairingCode);
-    saveConfig({ turntablePlugEnabled: true });
+    if (!saveConfig({ turntablePlugEnabled: true })) throw new Error('Failed to save settings');
     log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
     updateAutoOffArming();
     broadcastTurntablePower();

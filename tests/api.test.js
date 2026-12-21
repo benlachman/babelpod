@@ -639,11 +639,13 @@ describe('BABELPOD_DATA_DIR', () => {
   }
 
   // Start a server on the data directory, wait until it listens, and return its output.
-  function startServer(dataDirectory, port) {
+  function startServer(dataDirectory, port, workingDirectory = process.cwd()) {
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
       env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+      cwd: workingDirectory,
       stdio: ['pipe', 'pipe', 'pipe']
     });
+    const exited = new Promise((resolve) => child.on('exit', resolve));
     const output = { stdout: '', stderr: '' };
     child.stderr.on('data', (data) => { output.stderr += data.toString(); });
     const ready = new Promise((resolve) => {
@@ -653,7 +655,7 @@ describe('BABELPOD_DATA_DIR', () => {
       });
     });
     const stop = () => new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
-    return { ready, stop, output };
+    return { ready, stop, exited, output };
   }
 
   test('creates a missing directory and starts with defaults when the config file is corrupt', async () => {
@@ -701,6 +703,114 @@ describe('BABELPOD_DATA_DIR', () => {
     socket.disconnect();
     await server.stop();
   }, 20000);
+
+  test('keeps an unreadable config file as .corrupt instead of overwriting it', async () => {
+    const dataDirectory = makeRoot();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    fs.writeFileSync(configPath, '{"displayName": "Kitch');
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    const socket = await connectClient({}, TEST_PORT + 1);
+    await becomeOwner(socket);
+    socket.emit('setConfig', { defaultVolume: 33 });
+    await waitForEvent(socket, 'status');
+    socket.disconnect();
+    await server.stop();
+    expect(fs.readFileSync(`${configPath}.corrupt`, 'utf8')).toBe('{"displayName": "Kitch');
+    expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).defaultVolume).toBe(33);
+    expect(server.output.stderr).toContain('Corrupt config file moved to');
+  }, 30000);
+
+  test('only removes its own temporary files, never foreign .tmp files', async () => {
+    const dataDirectory = makeRoot();
+    fs.writeFileSync(path.join(dataDirectory, 'x.tmp'), 'keep me');
+    fs.writeFileSync(path.join(dataDirectory, '.other.tmp'), 'keep me too');
+    fs.writeFileSync(path.join(dataDirectory, '.babelpod.config.json.42.tmp'), 'stale');
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    await server.stop();
+    expect(fs.readdirSync(dataDirectory).sort()).toEqual(['.other.tmp', 'x.tmp']);
+  }, 20000);
+
+  test('without BABELPOD_DATA_DIR it leaves foreign .tmp files in the app directory alone', () => {
+    const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');
+    const directory = makeRoot();
+    fs.writeFileSync(path.join(directory, 'x.tmp'), 'keep');
+    expect(removeStaleTemporaryFiles(directory, { info: () => {} })).toEqual([]);
+    expect(fs.existsSync(path.join(directory, 'x.tmp'))).toBe(true);
+  });
+
+  test('exits with one clear error line when the directory cannot be created', async () => {
+    const root = makeRoot();
+    const blocker = path.join(root, 'a-file');
+    fs.writeFileSync(blocker, '');
+    const server = startServer(path.join(blocker, 'data'), TEST_PORT + 1);
+    expect(await server.exited).toBe(1);
+    const errorLines = server.output.stderr.trim().split('\n');
+    expect(errorLines).toHaveLength(1);
+    expect(errorLines[0]).toContain('Fatal: BABELPOD_DATA_DIR');
+    expect(errorLines[0]).toContain(path.join(blocker, 'data'));
+  }, 20000);
+
+  const runningAsRoot = process.getuid && process.getuid() === 0;
+  (runningAsRoot ? test.skip : test)('exits with one clear error line when the directory is not writable', async () => {
+    const dataDirectory = makeRoot();
+    fs.chmodSync(dataDirectory, 0o500);
+    try {
+      const server = startServer(dataDirectory, TEST_PORT + 1);
+      expect(await server.exited).toBe(1);
+      expect(server.output.stderr.trim().split('\n')).toHaveLength(1);
+      expect(server.output.stderr).toContain('is not usable');
+    } finally {
+      fs.chmodSync(dataDirectory, 0o700);
+    }
+  }, 20000);
+
+  test('resolves a relative path against the working directory and logs it', async () => {
+    const root = fs.realpathSync(makeRoot());
+    const server = startServer('relative-data', TEST_PORT + 1, root);
+    await server.ready;
+    await server.stop();
+    expect(fs.statSync(path.join(root, 'relative-data')).isDirectory()).toBe(true);
+    expect(server.output.stdout).toContain(`Data directory: ${path.join(root, 'relative-data')}`);
+  }, 20000);
+
+  test('finishes an interrupted migration and ignores a half-copied leftover', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    const quietLog = { info: () => {} };
+    fs.mkdirSync(path.join(legacyDirectory, '.matter-storage'));
+    fs.writeFileSync(path.join(legacyDirectory, '.matter-storage', 'fabric'), 'full credentials');
+    fs.writeFileSync(path.join(legacyDirectory, 'babelpod.config.json'), '{"displayName":"Old"}');
+    // What a power cut mid-copy leaves behind
+    fs.mkdirSync(path.join(dataDirectory, '.matter-storage.partial'));
+    fs.writeFileSync(path.join(dataDirectory, '.matter-storage.partial', 'fabric'), 'full cred');
+    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json.partial'), '{"displayN');
+
+    migrateLegacyData(legacyDirectory, dataDirectory, quietLog);
+    expect(fs.readFileSync(path.join(dataDirectory, '.matter-storage', 'fabric'), 'utf8')).toBe('full credentials');
+    expect(fs.readFileSync(path.join(dataDirectory, 'babelpod.config.json'), 'utf8')).toBe('{"displayName":"Old"}');
+    expect(fs.readdirSync(dataDirectory).sort()).toEqual(['.matter-storage', 'babelpod.config.json']);
+  });
+
+  test('a copy that fails midway leaves no destination, so the next boot retries', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    fs.mkdirSync(path.join(legacyDirectory, '.matter-storage'));
+    const copySpy = jest.spyOn(fs, 'cpSync').mockImplementation((source, destination) => {
+      fs.mkdirSync(destination);
+      throw new Error('power cut');
+    });
+    try {
+      expect(() => migrateLegacyData(legacyDirectory, dataDirectory, { info: () => {} })).toThrow('power cut');
+    } finally {
+      copySpy.mockRestore();
+    }
+    expect(fs.readdirSync(dataDirectory)).toEqual([]);
+    expect(migrateLegacyData(legacyDirectory, dataDirectory, { info: () => {} })).toEqual(['.matter-storage']);
+  });
 
   test('copies legacy config and Matter storage once, leaving the originals', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
