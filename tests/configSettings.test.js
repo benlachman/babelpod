@@ -15,10 +15,13 @@ describe('configFromFile', () => {
 
   test('checks the pair against the stored value merged over the defaults', () => {
     const warn = jest.fn();
+    // Kept, not dropped; the default floor -62 is above -70, so it warns about the pair
     expect(configFromFile({ autoOffSilenceThresholdDb: -70 }, defaults, warn)).toEqual({ autoOffSilenceThresholdDb: -70 });
-    expect(warn).not.toHaveBeenCalled();
-    configFromFile({ autoOffNoiseFloorDb: -44 }, defaults, warn); // default threshold -43
     expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('(-62)');
+    warn.mockClear();
+    configFromFile({ autoOffSilenceThresholdDb: -50 }, defaults, warn); // default floor -62 leaves 12 dB
+    expect(warn).not.toHaveBeenCalled();
   });
 
   test('rounds and clamps silence minutes; falls back below 1', () => {
