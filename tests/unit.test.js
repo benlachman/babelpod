@@ -346,11 +346,52 @@ describe('BabelPod Utility Functions', () => {
       expect(result.devices[0].pendingHost).toBeUndefined();
     });
 
-    it('removes a receiver when the goodbye carries a newer address', () => {
+    it('removes a receiver by name when the goodbye carries no address', () => {
       const other = { name: 'Den', host: '192.168.4.40', port: 7000, stereo: null, txt: [] };
-      const result = applyAirplayGoodbye([known('192.168.4.31'), other], announce(['192.168.4.60']));
+      const goodbye = { fullname: 'Kitchen._airplay._tcp.local', addresses: [], port: 7000 };
+      const result = applyAirplayGoodbye([known('192.168.4.31'), other], goodbye);
       expect(result.removed.host).toBe('192.168.4.31');
       expect(result.devices).toEqual([other]);
+    });
+
+    it('ignores a late goodbye for the address a receiver has moved away from', () => {
+      const moved = applyAirplayAnnouncement([known('192.168.4.31')], announce(['192.168.4.60']), []);
+      expect(moved.devices[0].host).toBe('192.168.4.60');
+      const stale = applyAirplayGoodbye(moved.devices, announce(['192.168.4.31']));
+      expect(stale.removed).toBeNull();
+      expect(stale.devices).toBe(moved.devices);
+      expect(applyAirplayGoodbye(moved.devices, announce(['192.168.4.60'])).removed.host).toBe('192.168.4.60');
+    });
+
+    it('removes a receiver whose goodbye names its pending address', () => {
+      const streaming = ['192.168.4.31:7000'];
+      const pending = applyAirplayAnnouncement([known('192.168.4.31')], announce(['192.168.4.60']), streaming);
+      expect(applyAirplayGoodbye(pending.devices, announce(['192.168.4.60'])).removed).not.toBeNull();
+    });
+
+    it('does not flap between equal-rank addresses of a dual-homed receiver', () => {
+      let devices = [known('192.168.4.31')];
+      for (const addresses of [['192.168.4.60', '192.168.4.31'], ['192.168.4.31', '192.168.4.60']]) {
+        const result = applyAirplayAnnouncement(devices, announce(addresses), []);
+        expect(result.change).toBe('unchanged');
+        expect(result.devices[0].host).toBe('192.168.4.31');
+        devices = result.devices;
+      }
+    });
+
+    it('moves once the current host is no longer announced', () => {
+      const result = applyAirplayAnnouncement([known('192.168.4.31')], announce(['192.168.4.60', '192.168.4.61']), []);
+      expect(result.change).toBe('moved');
+      expect(result.devices[0].host).toBe('192.168.4.60');
+    });
+
+    it('clears a stale pending host when the current host is announced again', () => {
+      const streaming = ['192.168.4.31:7000'];
+      const pending = applyAirplayAnnouncement([known('192.168.4.31')], announce(['192.168.4.60']), streaming);
+      expect(pending.devices[0].pendingHost).toBe('192.168.4.60');
+      const back = applyAirplayAnnouncement(pending.devices, announce(['192.168.4.31']), streaming);
+      expect(back.devices[0].pendingHost).toBeUndefined();
+      expect(settleAirplayHosts(back.devices, [])[0].host).toBe('192.168.4.31');
     });
 
     it('removes by exact host and leaves a different receiver alone', () => {
