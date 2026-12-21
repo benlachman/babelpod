@@ -30,6 +30,9 @@ removed_tool_allowlist='
 /usr/share/perl5/Debconf/FrontEnd/Readline.pm optional debconf frontend, as above (needs Term::ReadLine from full perl)
 /usr/share/perl5/Debconf/Element/Gnome* widgets of the Gnome frontend above (need Gtk3, which full perl lacks too)
 /usr/share/perl5/Debconf/DbDriver/LDAP.pm optional debconf database, used only if debconf.conf names it (needs Net::LDAP)
+/usr/share/bug/linux-*/include-pci kernel reportbug hook (runs lspci); only reportbug runs it, and a check below says reportbug is absent
+/usr/share/bug/linux-*/include-usb kernel reportbug hook (runs lsusb); as above
+/usr/share/rsync/scripts/lsh the rsync sample local-shell script; needs full perl (use English) and nothing invokes it
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
@@ -216,6 +219,7 @@ mount -t tmpfs -o mode=755 tmpfs "$overlay_root/dev" && mknod -m 666 "$overlay_r
 check "adduser --system and deluser work with perl-base alone" chroot "$overlay_root" sh -c \
   'adduser --system --no-create-home --quiet smoke-test-user && id smoke-test-user && deluser --quiet smoke-test-user && ! id smoke-test-user'
 umount "$overlay_root/dev" "$overlay_root" "$overlay_store" || exit 1
+check "reportbug is not installed (the kernel's bug hooks need lspci and lsusb)" bash -c "! chroot '$mount_point' dpkg-query -W reportbug"
 check "debconf.conf sets no Log option (Debconf::Log would need Sys::Syslog)" bash -c "! grep -qiE '^[[:space:]]*Log:' '$mount_point/etc/debconf.conf'"
 check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"

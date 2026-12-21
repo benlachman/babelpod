@@ -25,6 +25,10 @@ The firmware image logs `vcgencmd get_throttled` to the journal at boot and hour
 
 The firmware image has the Zero 2 W's Bluetooth firmware but no bluez, so nothing uses the radio. Bluetooth input was removed; BLE could still be a way to provision Wi-Fi. Decide before the provisioning work starts.
 
+## Decide whether rsync belongs on the image
+
+rsync is in the firmware image although nothing on the unit uses it; its sample `lsh` script is allowlisted in `image/smoke-test.sh` because it needs full perl. Find which layer pulls it in and remove it if nothing needs it.
+
 ## Log arecord/aplay xruns (overruns and underruns) so dropouts are visible in the journal
 
 Today a dropout leaves no trace in the journal, so a field report of skipping audio can't be told apart from a network problem.
