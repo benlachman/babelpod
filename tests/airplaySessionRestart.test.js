@@ -40,6 +40,7 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
   const supervisor = createAirplaySessionSupervisor({
     getUnifiedOutputs: unifiedOutputs,
     getSelectedOutputIds: () => world.selected,
+    getReceivers: () => world.devices,
     isDeviceReady: deviceKey => world.ready.has(deviceKey),
     startDevice: (output, device) => {
       const deviceKey = `${device.host}:${device.port}`;
@@ -78,6 +79,17 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
     world.devices = applyAirplayAnnouncement(before, announcement(addresses, options), [...world.active]).devices;
     supervisor.addressesChanged(before, world.devices);
   };
+  // The receiver says goodbye but, unlike index.js, nothing deselects its output:
+  // the supervisor must not leave it selected in silence.
+  world.vanish = name => { world.devices = world.devices.filter(device => device.name !== name); };
+  // No selected output may end with no session and no word: it streams (or is
+  // connecting), or the user was told and it was deselected, or it was dropped
+  // (index.js tells the user to reselect it).
+  world.silentOutputs = () => world.selected.filter(outputId => {
+    const output = buildUnifiedOutputs([], world.devices).find(({ uiId }) => uiId === outputId);
+    const hasSession = output && output.devices.some(({ host, port }) => world.active.has(`${host}:${port}`));
+    return !hasSession && world.messages.length === 0;
+  });
   world.select = outputId => {
     world.selected.push(outputId);
     supervisor.selectionChanged(outputId);
@@ -131,7 +143,7 @@ describe('airplayDevicesToRestart', () => {
 
   test('picks a selected receiver whose address moved and whose session is not ready', () => {
     expect(restartsFor({ before: knownOnLinkLocal(), addresses: [IPV4] }))
-      .toEqual([{ outputId: 'air:Kitchen', previousKey: `${LINK_LOCAL}:7000`, nextKey: `${IPV4}:7000` }]);
+      .toEqual([{ outputId: 'air:Kitchen', name: 'Kitchen', port: 7000, previousKey: `${LINK_LOCAL}:7000`, nextKey: `${IPV4}:7000` }]);
   });
 
   test('leaves a ready session, an unselected output, and a repeat announcement alone', () => {
@@ -242,6 +254,19 @@ describe('session supervisor with a fake discovery (#59)', () => {
       expect(world.ready.has('10.0.0.1:7000')).toBe(true);
     });
 
+    test('a member with no reachable address is reported without deselecting the pair that is playing', () => {
+      const world = setUpPair();
+      world.advance(ADDRESS_WAIT_MILLISECONDS);
+      expect(world.messages).toEqual(['Pair has no reachable address yet. Check that it is on the same network, then select it again.']);
+      expect(world.deselected).toEqual([]);
+      expect(world.selected).toEqual(['airpair:Pair']);
+      expect(world.ready.has('10.0.0.1:7000')).toBe(true);
+      // and the member still joins when its address arrives
+      world.discover(['10.0.0.2'], { name: 'Right', pair: 'Pair' });
+      expect(world.started).toEqual(['10.0.0.1:7000', '10.0.0.2:7000']);
+      expect(world.stopped).not.toContain('10.0.0.1:7000');
+    });
+
     test('a ready member that moves is left alone while its partner is restarted', () => {
       const world = createWorld({ sessionsBecomeReady: false });
       world.discover(['10.0.0.1'], { name: 'Left', pair: 'Pair' });
@@ -252,6 +277,84 @@ describe('session supervisor with a fake discovery (#59)', () => {
       world.discover(['10.0.0.4'], { name: 'Right', pair: 'Pair' });
       expect(world.stopped).toEqual(['10.0.0.2:7000']);
       expect(world.started).toEqual(['10.0.0.1:7000', '10.0.0.2:7000', '10.0.0.4:7000']);
+    });
+  });
+
+  describe('a delayed restart', () => {
+    // Announcement A queues a restart behind the back-off; announcement B arrives during it.
+    const queueSecondRestart = () => {
+      const world = createWorld({ sessionsBecomeReady: false });
+      world.discover(['10.0.0.1']);
+      world.select('air:Kitchen');
+      world.discover(['10.0.0.2']); // restart 1, at once
+      world.discover(['10.0.0.3']); // restart 2: A, behind a 2 s back-off
+      expect(world.started).toHaveLength(2);
+      return world;
+    };
+
+    test('starts on the address the receiver has when the timer fires, not the one it had when queued', () => {
+      const world = queueSecondRestart();
+      world.advance(1000);
+      world.discover(['10.0.0.4']); // B, during the wait: held back, the old session is still active
+      world.advance(1000);
+      expect(world.started).toEqual(['10.0.0.1:7000', '10.0.0.2:7000', '10.0.0.4:7000']);
+      expect(world.stopped).toContain('10.0.0.2:7000');
+      expect(world.messages).toEqual([]);
+      expect(world.silentOutputs()).toEqual([]);
+    });
+
+    test('reports and deselects when the receiver vanished during the wait', () => {
+      const world = queueSecondRestart();
+      world.advance(1000);
+      world.vanish('Kitchen');
+      world.advance(1000);
+      expect(world.started).toHaveLength(2);
+      expect(world.messages).toHaveLength(1);
+      expect(world.deselected).toEqual(['air:Kitchen']);
+      expect(world.selected).toEqual([]);
+    });
+
+    test('does nothing if the output was deselected during the wait', () => {
+      const world = queueSecondRestart();
+      world.selected = [];
+      world.supervisor.selectionChanged('air:Kitchen');
+      world.advance(60000);
+      expect(world.started).toHaveLength(2);
+      expect(world.messages).toEqual([]);
+    });
+  });
+
+  describe('no selected output ends with no session and no message', () => {
+    // A deterministic sequence of announcements and waits, run for both kinds of session.
+    const run = (seed, sessionsBecomeReady) => {
+      let state = seed;
+      const next = limit => { state = (state * 1103515245 + 12345) % 2147483648; return state % limit; };
+      const world = createWorld({ sessionsBecomeReady });
+      const addressSets = [[LINK_LOCAL], ['10.0.0.1'], ['10.0.0.2'], [LINK_LOCAL, '10.0.0.3'], ['fe80::1%wlan0'], ['10.0.0.4', '10.0.0.5']];
+      world.discover(addressSets[next(addressSets.length)]);
+      world.select('air:Kitchen');
+      for (let step = 0; step < 12; step += 1) {
+        if (next(3) === 0) world.advance([500, 2000, 5000, 11000][next(4)]);
+        else world.discover(addressSets[next(addressSets.length)]);
+      }
+      world.advance(120000);
+      return world;
+    };
+
+    test.each([...Array(40).keys()])('sequence %i', (seed) => {
+      [true, false].forEach(sessionsBecomeReady => {
+        const world = run(seed + 1, sessionsBecomeReady);
+        expect(world.silentOutputs()).toEqual([]);
+      });
+    });
+
+    test('a speaker that only ever has a link-local address is reported', () => {
+      const world = createWorld();
+      world.discover([LINK_LOCAL]);
+      world.select('air:Kitchen');
+      expect(world.silentOutputs()).toEqual(['air:Kitchen']); // before the wait is over
+      world.advance(ADDRESS_WAIT_MILLISECONDS);
+      expect(world.silentOutputs()).toEqual([]);
     });
   });
 

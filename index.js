@@ -303,6 +303,7 @@ const stopAirplayDeviceAndForget = deviceKey =>
 const airplaySessionSupervisor = createAirplaySessionSupervisor({
   getUnifiedOutputs: () => unifiedOutputs,
   getSelectedOutputIds: () => selectedOutputs,
+  getReceivers: () => availableAirplayOutputs,
   isDeviceReady: deviceKey => airplayVolumeSender.isReady(deviceKey),
   startDevice: (output, device) => startAirplayDevice(output, device),
   stopDevice: deviceKey => {
