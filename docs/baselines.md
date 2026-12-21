@@ -48,14 +48,15 @@ Measured in CI by `image/smoke-test.sh`: `df` "used" on the built image's root p
 | | Root used | Image build |
 |---|---|---|
 | Before trimming (master at `2aa771f`) | 779 MiB (817 MB) | [run 50835059120](https://github.com/benlachman/babelpod/actions/runs/50835059120) |
-| After trimming (PR #91) | 500 MiB (524 MB) | [run 50846049393](https://github.com/benlachman/babelpod/actions/runs/50846049393) |
+| After trimming (PR #91) | 501 MiB (525 MB) | [run 50849688670](https://github.com/benlachman/babelpod/actions/runs/50849688670) |
 
-The smoke test fails above **525 MiB** (550 MB, 5% above what PR #91 reached) (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
+The smoke test fails above **526 MiB** (552 MB, 5% above what PR #91 reached) (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
 
 What PR #91 removed, so a tool missing later can be traced back here:
 
 - **Purged packages** (hook in `image/layer/airspin.yaml`): `rpi-eeprom` (bootloader EEPROM images and updater for the Pi 4 and 5; the Zero 2 W has no EEPROM, 60 MiB), `raspinfo`, `console-setup`, `keyboard-configuration`, `kbd`, `xkb-data`.
-- **Removed with them by autoremove**, because nothing else needed them: `console-setup-linux`, `device-tree-compiler`, `kms++-utils`, `libdrm-common`, `libdrm2`, `libdtovl0`, `libfdt1`, `libfmt10`, `libgpiolib0`, `libkms++0`, `libncurses6`, `libpci3`, `libusb-1.0-0`, `pci.ids`, `pciutils`, `python3-pycryptodome`, `raspi-utils`, `raspi-utils-core`, `raspi-utils-dt`, `raspi-utils-eeprom`, `raspi-utils-otp` (these provide `vcgencmd`, `dtoverlay`, `pinctrl`, `rpi-otp-private-key` and friends), `usbutils` (`lsusb`).
+- **Removed with them by autoremove**, because nothing else needed them: `console-setup-linux`, `device-tree-compiler`, `kms++-utils`, `libdrm-common`, `libdrm2`, `libdtovl0`, `libfdt1`, `libfmt10`, `libkms++0`, `libpci3`, `libusb-1.0-0`, `pci.ids`, `pciutils`, `python3-pycryptodome`, `raspi-utils`, `raspi-utils-dt`, `raspi-utils-eeprom`, `raspi-utils-otp` (these provide `dtoverlay`, `dtmerge`, `rpi-eeprom-config`, `rpi-otp-private-key` and similar), `usbutils` (`lsusb`).
+- **Kept on purpose:** `raspi-utils-core` (marked manual so autoremove leaves it, with its dependencies `libgpiolib0` and `libncurses6`). Its `vcgencmd get_throttled` reports undervoltage and throttling, the likeliest field fault on a Zero 2 W. It also brings `pinctrl`. The smoke test checks `vcgencmd` is on PATH. The QEMU boot test runs `vcgencmd get_throttled` only as a note: under emulation it exits 0 but prints no real value (`get_throttled`), so it says nothing about hardware.
 - **Removed by a second autoremove that does not count recommends or suggests** (nothing depends on them): `binutils`, `binutils-aarch64-linux-gnu`, `binutils-common`, `libbinutils`, `libctf-nobfd0`, `libctf0`, `libgprofng0`, `libsframe1`, `perl`, `libperl5.40`, `perl-modules-5.40`, `liblocale-gettext-perl`, `libgdbm-compat4t64`, `libgdbm6t64`, `make`. `perl-base` (essential) stays.
 - **Deleted paths:** `/usr/share/man/*`; `/usr/share/doc/**/changelog*` (copyright files stay); under `/opt/babelpod/node_modules`, every `*.ts`, `*.cts`, `*.mts` (TypeScript sources and type declarations) and `*.map` (source maps). These were about 110 MiB on disk, mostly as thousands of small matter.js files. The smoke test imports matter.js the way `lib/plugController.js` does to show it still loads.
 
