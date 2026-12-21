@@ -22,6 +22,7 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
+const { writeFileAtomically } = require('./lib/atomicWrite');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 
@@ -42,7 +43,10 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // =======================
 // 1b) Instance configuration
 // =======================
-const CONFIG_PATH = path.join(__dirname, 'babelpod.config.json');
+// BABELPOD_DATA_DIR holds the config file and Matter credentials (default: the app directory)
+const DATA_DIR = process.env.BABELPOD_DATA_DIR ? path.resolve(process.env.BABELPOD_DATA_DIR) : __dirname;
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
@@ -105,7 +109,7 @@ function saveConfig(partial) {
   }
   config = { ...config, ...clean };
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(config, null, 2));
     console.log("Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
@@ -536,7 +540,8 @@ async function applyTurntablePower(on) {
 // Build (lazily) the plug controller and wire its hardware-state change events.
 function createPlugController() {
   const controller = new MatterPlugController({
-    storagePath: path.join(__dirname, '.matter-storage'),
+    storagePath: path.join(DATA_DIR, '.matter-storage'),
+    logLevel: process.env.LOG_LEVEL,
     log
   });
   controller.on('change', ({ on, reachable }) => {

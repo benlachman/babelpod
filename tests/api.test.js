@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 
 const TEST_PORT = 3999;
+const DATA_DIRECTORY = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-api-data-'));
 // rebootHost runs this instead of rebooting the machine running the tests
 const REBOOT_MARKER = path.join(os.tmpdir(), `babelpod-reboot-marker-${process.pid}`);
 let serverProcess;
@@ -60,7 +61,7 @@ function sleep(ms) {
 
 beforeAll((done) => {
   serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
+    env: { ...process.env, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: DATA_DIRECTORY, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -76,6 +77,7 @@ beforeAll((done) => {
 
 afterAll((done) => {
   fs.rmSync(REBOOT_MARKER, { force: true });
+  fs.rmSync(DATA_DIRECTORY, { recursive: true, force: true });
   if (client) client.disconnect();
   if (serverProcess) {
     serverProcess.on('exit', () => done());
@@ -430,4 +432,28 @@ describe('Socket.IO API Contract', () => {
       expect(fs.existsSync(REBOOT_MARKER)).toBe(true);
     });
   });
+});
+
+describe('BABELPOD_DATA_DIR', () => {
+  test('creates the directory and starts with defaults when the config file is corrupt', (done) => {
+    const dataDirectory = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-data-')), 'nested');
+    fs.mkdirSync(dataDirectory);
+    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), '');
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
+      env: { ...process.env, BABEL_PORT: String(TEST_PORT + 1), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    let errorOutput = '';
+    child.stderr.on('data', (data) => { errorOutput += data.toString(); });
+    child.stdout.on('data', (data) => {
+      if (data.toString().includes('Babelpod listening')) {
+        child.on('exit', () => {
+          expect(errorOutput).toContain('Error reading config file, using defaults');
+          fs.rmSync(path.dirname(dataDirectory), { recursive: true, force: true });
+          done();
+        });
+        child.kill('SIGTERM');
+      }
+    });
+  }, 20000);
 });
