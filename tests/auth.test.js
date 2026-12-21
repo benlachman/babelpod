@@ -472,6 +472,11 @@ describe('a corrupt config file with paired clients fails closed', () => {
     expect(fs.existsSync(path.join(dataDirectory, 'clients.json.corrupt'))).toBe(true);
   });
 
+  test('corrupt config and a clients.json holding only malformed entries: required, saved, and still required after a restart', async () => {
+    const dataDirectory = corruptDataDirectory('{"authMode": "requ', JSON.stringify({ clients: [{ id: 'not-hex', label: 'Phone' }, { label: 42 }] }));
+    await expectRequiredAcrossRestart(dataDirectory, null);
+  });
+
   test.each([
     ['no clients.json', undefined],
     ['a clients.json with no clients', '{"clients":[]}']

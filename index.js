@@ -292,8 +292,9 @@ function persistConfigKeys(additions) {
 
 // A config set aside as corrupt would otherwise come back as authMode 'off', and
 // the saves below would make that stick. If clients were ever paired (some are,
-// or clients.json was corrupt too), auth was probably on: fail closed and save it.
-if (configWasSetAside && (clientTokenStore.listClients().length > 0 || clientTokenStore.setAsideCorruptFile())) {
+// or clients.json was corrupt or had entries dropped), auth was probably on:
+// fail closed and save it.
+if (configWasSetAside && (clientTokenStore.listClients().length > 0 || clientTokenStore.foundUnusableClients())) {
   config.authMode = 'required';
   log.warn('authMode is "required": the config file was unusable and this unit has had paired clients. To turn it off, see API.md, "Recovering from a lockout": stop the service, set "authMode": "off" in babelpod.config.json or delete clients.json, then start it.');
   persistConfigKeys({ authMode: 'required' });
