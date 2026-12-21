@@ -3,22 +3,83 @@
 # (it runs the image's own Node through chroot).
 #
 # Usage: sudo image/smoke-test.sh <airspin-version.img | airspin-version.img.xz>
+#        sudo image/smoke-test.sh --self-test    (checks the cleanup guard; needs no image)
 set -uo pipefail
 
-image_path=${1:?usage: smoke-test.sh <image or image.xz>}
-scratch_directory=$(mktemp -d)
-mount_point=$scratch_directory/root
+# Everything cleanup() reads is set here, before the trap, so an early failure
+# can't make cleanup itself fail.
+scratch_directory=
+mount_point=
+boot_mount_point=
 loop_device=
 failures=0
 
-cleanup() {
-  umount "$mount_point/dev" 2>/dev/null || true
-  umount "$mount_point/mnt" 2>/dev/null || true
-  umount "$boot_mount_point" 2>/dev/null || true
-  umount "$mount_point" 2>/dev/null || true
-  [ -n "$loop_device" ] && losetup --detach "$loop_device"
-  rm -r "$scratch_directory"
+# Deletes the scratch directory only if nothing under it is still mounted.
+# Never recurses across filesystems either (--one-file-system).
+remove_scratch_directory() {
+  if [ -z "$scratch_directory" ] || [ ! -d "$scratch_directory" ]; then
+    return 0
+  fi
+  local mounts
+  if ! mounts=$(findmnt --raw --noheadings --output TARGET); then
+    echo "WARNING: cannot list mounts, not removing $scratch_directory" >&2
+    return 1
+  fi
+  local still_mounted
+  still_mounted=$(printf '%s\n' "$mounts" | awk -v directory="$scratch_directory" '$0 == directory || index($0, directory "/") == 1')
+  if [ -n "$still_mounted" ]; then
+    echo "WARNING: not removing $scratch_directory, still mounted:" >&2
+    echo "$still_mounted" >&2
+    return 1
+  fi
+  rm -r --one-file-system -- "$scratch_directory"
 }
+
+# Unmounts in reverse order of mounting, checking each, then detaches the loop device
+cleanup() {
+  local target
+  for target in "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
+    if [ "$target" != /dev ] && [ "$target" != /mnt ] && mountpoint -q "$target" 2>/dev/null; then
+      umount "$target" || echo "WARNING: could not unmount $target" >&2
+    fi
+  done
+  if [ -n "$loop_device" ]; then
+    losetup --detach "$loop_device" || echo "WARNING: could not detach $loop_device" >&2
+  fi
+  remove_scratch_directory
+}
+
+# Proof that the guard refuses to delete while something is mounted underneath.
+# Usage: sudo image/smoke-test.sh --self-test   (needs no image)
+if [ "${1:-}" = --self-test ]; then
+  scratch_directory=$(mktemp -d) || exit 1
+  mkdir "$scratch_directory/busy"
+  mount -t tmpfs tmpfs "$scratch_directory/busy"
+  touch "$scratch_directory/busy/canary"
+  if remove_scratch_directory 2>/dev/null; then
+    echo "FAIL  removal went ahead with a mount still under the scratch directory"
+    umount "$scratch_directory/busy"
+    exit 1
+  fi
+  if [ ! -e "$scratch_directory/busy/canary" ]; then
+    echo "FAIL  the guard refused but the contents are gone"
+    exit 1
+  fi
+  echo "ok    removal refused while a mount is still under the scratch directory"
+  umount "$scratch_directory/busy" || exit 1
+  remove_scratch_directory || exit 1
+  if [ -e "$scratch_directory" ]; then
+    echo "FAIL  scratch directory not removed once unmounted"
+    exit 1
+  fi
+  echo "ok    removed once nothing is mounted"
+  exit 0
+fi
+
+image_path=${1:?usage: smoke-test.sh <image or image.xz> | --self-test}
+scratch_directory=$(mktemp -d) || exit 1
+mount_point=$scratch_directory/root
+boot_mount_point=$scratch_directory/boot
 trap cleanup EXIT
 
 check() {
@@ -44,7 +105,6 @@ loop_device=$(losetup --partscan --find --show "$raw_image")
 partprobe "$loop_device" 2>/dev/null || true
 mkdir "$mount_point"
 mount -o ro "${loop_device}p2" "$mount_point"
-boot_mount_point=$scratch_directory/boot
 mkdir "$boot_mount_point"
 mount -o ro "${loop_device}p1" "$boot_mount_point"
 echo "Root filesystem usage:"
@@ -82,7 +142,9 @@ reference_script="require('crypto').createHash('sha256').update(process.argv[1].
 cpuinfo_directory=$scratch_directory/cpuinfo
 mkdir "$cpuinfo_directory"
 mount --bind "$cpuinfo_directory" "$mount_point/mnt"
-mount --bind /dev "$mount_point/dev"  # the script redirects to /dev/null
+# A private /dev with only /dev/null (the script redirects to it); the host's /dev is never mounted
+mount -t tmpfs -o mode=755 tmpfs "$mount_point/dev"
+mknod -m 666 "$mount_point/dev/null" c 1 3
 cli=/opt/babelpod/lib/unitIdentity.js
 check "lib/unitIdentity.js (with its CLI) is in the image" grep -q -- '--hostname-suffix' "$mount_point$cli"
 for serial in 100000001234abcd 00000000DEADBEEF 10000000ABCDEF01 ffffffffffffffff; do
@@ -99,8 +161,8 @@ printf 'Serial\t\t: 0000000000000000\n' > "$cpuinfo_directory/cpuinfo"
 chroot "$mount_point" /usr/local/bin/node "$cli" --hostname-suffix --cpuinfo /mnt/cpuinfo >/dev/null 2>&1
 check "the CLI exits 1 on an all-zero serial" test "$?" -eq 1
 check "airspin-set-hostname leaves the hostname alone on an all-zero serial" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --suffix-from-cpuinfo /mnt/cpuinfo"
-umount "$mount_point/dev"
-umount "$mount_point/mnt"
+umount "$mount_point/dev" || exit 1
+umount "$mount_point/mnt" || exit 1
 check "an all-zero serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 0000000000000000"
 check "a short serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 1234"
 check "seed-config runs as the service user" bash -c "grep -q '^ExecStartPre=/usr/local/sbin/airspin-seed-config' '$mount_point/etc/systemd/system/babelpod.service'"

@@ -24,6 +24,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Smoke test cleanup guard
+        run: sudo image/smoke-test.sh --self-test
+
       - name: Free disk space
         run: |
           df -h /
