@@ -83,7 +83,8 @@ cp -r "$scratch_directory/root/var/tmp/airspin-boot-test/." "$output_directory/"
 umount "$scratch_directory/root"; losetup --detach "$loop_device"; loop_device=
 chmod -R a+rX "$output_directory"
 
-tr -d '\r' < "$serial_log" | grep '^BOOT-TEST' > "$output_directory/results.txt" || true
+# journald puts a "[ time] airspin-boot-test[pid]:" prefix on each console line; keep from BOOT-TEST on
+tr -d '\r' < "$serial_log" | grep -a -o 'BOOT-TEST .*' > "$output_directory/results.txt" || true
 echo; echo "=== Boot test results ==="; cat "$output_directory/results.txt"
 if grep -q '^BOOT-TEST RESULT failures=0$' "$output_directory/results.txt" && ! grep -q '^BOOT-TEST FAIL' "$output_directory/results.txt"; then
   echo "Boot test passed"

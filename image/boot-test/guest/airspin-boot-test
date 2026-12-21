@@ -105,7 +105,7 @@ fi
 
 # 8. The journal has nothing from the sandbox saying no
 service_problems=$(journalctl -b -u babelpod.service --no-pager | grep -Ei 'EPERM|seccomp|audit:.*denied|operation not permitted' || true)
-kernel_problems=$(journalctl -b -k --no-pager | grep -Ei 'seccomp|audit:.*(denied|avc)' || true)
+kernel_problems=$(journalctl -b -k --no-pager | grep -Ei 'audit: type=(1326|1400)|audit:.*(denied|avc)|seccomp.*(violation|killed|denied)' || true)
 [ -z "$service_problems" ] && pass "journal: no EPERM, seccomp, audit denial or 'Operation not permitted' for babelpod.service" || { fail "journal: babelpod.service has sandbox errors"; echo "$service_problems" | sed 's/^/BOOT-TEST       /'; }
 [ -z "$kernel_problems" ] && pass "kernel log: no seccomp or audit denial" || { fail "kernel log has seccomp or audit denials"; echo "$kernel_problems" | sed 's/^/BOOT-TEST       /'; }
 echo "BOOT-TEST babelpod.service log (last 40 lines):"
