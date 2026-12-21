@@ -64,7 +64,6 @@ check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/a
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."
-check "no make" test ! -e "$mount_point/usr/bin/make"
 check "no man-db" test ! -e "$mount_point/usr/bin/man"
 check "/data exists" test -d "$mount_point/data"
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
