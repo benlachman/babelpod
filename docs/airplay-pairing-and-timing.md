@@ -28,7 +28,7 @@ Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `b
 
 ### 1.2 What a BabelPod flow would need
 
-1. **Server to client:** `pairingRequested` `{ outputId, name, kind: 'pin' | 'password', attemptsLeft }`, sent to all clients when the fork reports `need_password` and BabelPod is waiting. This is a new event, so per the repo workflow it needs sign-off and an `API.md` entry. Event naming follows the noun convention.
+1. **Server to client:** `pairingRequested` `{ outputId, name, kind: 'pin' | 'password', attempt }`, sent to all clients when the fork reports `need_password` and BabelPod is waiting. This is a new event, so per the repo workflow it needs sign-off and an `API.md` entry. Event naming follows the noun convention.
 2. **Client to server:** `setPairingCode` `{ outputId, code }`, session owner only like other control events. The server calls `airtunes.setPasscode(deviceKey, code)`.
 3. **Failure:** a `serverError` on wrong code or timeout. Receivers rate-limit; the fork already parses `BackOff` (`rtsp.js:1465-1470`), so surface it.
 4. **UI:** a code dialog in `index.html` and in the iOS app (feature parity rule). The TV shows a 4-digit code (Apple TV) or the user types a password.
