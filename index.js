@@ -27,6 +27,7 @@ const { SilenceAutoOff } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
+const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
@@ -105,13 +106,20 @@ const DEFAULT_CONFIG = {
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
 
+// Never run on defaults over a config file we could not read or set aside:
+// the next save would replace it.
+function exitBecauseConfigIsUnusable(message) {
+  console.error(`Fatal: ${message}`);
+  process.exit(1);
+}
+
 function quarantineCorruptConfig() {
   const corruptPath = `${CONFIG_PATH}.corrupt`;
   try {
     fs.renameSync(CONFIG_PATH, corruptPath);
     console.error(`Corrupt config file moved to ${corruptPath}`);
   } catch (error) {
-    console.error(`Could not set aside the corrupt config file: ${error.message}`);
+    exitBecauseConfigIsUnusable(`corrupt config file ${CONFIG_PATH} could not be moved to ${corruptPath}: ${error.message}`);
   }
 }
 
@@ -134,10 +142,12 @@ function loadConfig() {
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
-    } else {
-      console.error("Error reading config file, using defaults:", error.message);
+    } else if (error instanceof SyntaxError) {
+      console.error("Error parsing config file, using defaults:", error.message);
       // Keep the unreadable file (one copy) so the next save can't destroy it
-      if (error instanceof SyntaxError) quarantineCorruptConfig();
+      quarantineCorruptConfig();
+    } else {
+      exitBecauseConfigIsUnusable(`cannot read config file ${CONFIG_PATH}: ${error.message}`);
     }
     config = { ...DEFAULT_CONFIG };
   }
@@ -631,21 +641,23 @@ function createPlugController() {
 
 // Commission a new plug at runtime from a pairing code (in-app setup). Owner is
 // gated by the caller. Persists only the "configured" flag, never the code.
+const plugSetupState = { controller: null, pairedButNotSaved: false };
+
 async function commissionTurntablePlug(pairingCode) {
   if (plugIsConfigured()) throw new Error('A turntable plug is already configured');
-  if (!plugController) plugController = createPlugController();
+  plugSetupState.controller = plugController;
   try {
-    await plugController.commission(pairingCode);
-    if (!saveConfig({ turntablePlugEnabled: true })) throw new Error('Failed to save settings');
-    log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
-    updateAutoOffArming();
-    broadcastTurntablePower();
-  } catch (e) {
-    // Tear down the half-open controller so the setup UI stays available
-    try { await plugController.stop(); } catch (_) { /* best effort */ }
-    plugController = null;
-    throw e;
+    await commissionPlugAndSave(plugSetupState, {
+      createController: createPlugController,
+      pairingCode,
+      saveFlag: () => saveConfig({ turntablePlugEnabled: true })
+    });
+  } finally {
+    plugController = plugSetupState.controller;
   }
+  log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
+  updateAutoOffArming();
+  broadcastTurntablePower();
 }
 
 // On boot, connect to an already-commissioned plug (credentials persist in

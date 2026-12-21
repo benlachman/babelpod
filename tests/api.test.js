@@ -699,7 +699,7 @@ describe('BABELPOD_DATA_DIR', () => {
     const second = startServer(dataDirectory, TEST_PORT + 1);
     await second.ready;
     await second.stop();
-    expect(second.output.stderr).toContain('Error reading config file, using defaults');
+    expect(second.output.stderr).toContain('Error parsing config file, using defaults');
   }, 30000);
 
   test('removes stale temporary files left by an interrupted write', async () => {
@@ -712,18 +712,25 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(fs.existsSync(staleFile)).toBe(false);
   }, 20000);
 
-  test('does not update the in-memory config when the save fails', async () => {
+  const runningAsRoot = process.getuid && process.getuid() === 0;
+  const unlessRoot = runningAsRoot ? test.skip : test;
+
+  unlessRoot('does not update the in-memory config when the save fails', async () => {
     const dataDirectory = makeRoot();
-    // A directory in place of the config file makes the atomic rename fail
-    fs.mkdirSync(path.join(dataDirectory, 'babelpod.config.json'));
     const server = startServer(dataDirectory, TEST_PORT + 1);
     await server.ready;
     const socket = await connectClient({}, TEST_PORT + 1);
     await becomeOwner(socket);
     const originalVolume = socket._bufferedState.config.defaultVolume;
-    const errorPromise = waitForEvent(socket, 'serverError');
-    socket.emit('setConfig', { defaultVolume: originalVolume === 77 ? 12 : 77 });
-    expect((await errorPromise).message).toContain('Failed to save settings');
+    // A read-only directory makes the atomic write fail
+    fs.chmodSync(dataDirectory, 0o500);
+    try {
+      const errorPromise = waitForEvent(socket, 'serverError');
+      socket.emit('setConfig', { defaultVolume: originalVolume === 77 ? 12 : 77 });
+      expect((await errorPromise).message).toContain('Failed to save settings');
+    } finally {
+      fs.chmodSync(dataDirectory, 0o700);
+    }
     const second = await connectClient({}, TEST_PORT + 1);
     const reconnected = await waitForEvent(second, 'state');
     expect(reconnected.config.defaultVolume).toBe(originalVolume);
@@ -746,6 +753,89 @@ describe('BABELPOD_DATA_DIR', () => {
     await second.stop();
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).unitId).toBe(unitId);
   }, 30000);
+
+  test('exits instead of running on defaults when the config path cannot be read', async () => {
+    const dataDirectory = makeRoot();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    fs.mkdirSync(configPath); // reading a directory fails with EISDIR
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    expect(await server.exited).toBe(1);
+    const errorLines = server.output.stderr.trim().split('\n');
+    expect(errorLines).toHaveLength(1);
+    expect(errorLines[0]).toContain(`Fatal: cannot read config file ${configPath}`);
+    expect(fs.statSync(configPath).isDirectory()).toBe(true);
+  }, 20000);
+
+  unlessRoot('exits instead of running on defaults when the config file is not readable', async () => {
+    const dataDirectory = makeRoot();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    fs.writeFileSync(configPath, '{"displayName":"Keep"}');
+    fs.chmodSync(configPath, 0o000);
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    expect(await server.exited).toBe(1);
+    expect(server.output.stderr.trim().split('\n')).toHaveLength(1);
+    expect(server.output.stderr).toContain('Fatal: cannot read config file');
+    fs.chmodSync(configPath, 0o600);
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{"displayName":"Keep"}');
+  }, 20000);
+
+  test('exits when a corrupt config file cannot be moved aside', async () => {
+    const dataDirectory = makeRoot();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    fs.writeFileSync(configPath, '{"broken');
+    // A non-empty directory in the way makes the rename fail
+    fs.mkdirSync(`${configPath}.corrupt`);
+    fs.writeFileSync(path.join(`${configPath}.corrupt`, 'file'), 'x');
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    expect(await server.exited).toBe(1);
+    expect(server.output.stderr).toContain('could not be moved to');
+    expect(fs.readFileSync(configPath, 'utf8')).toBe('{"broken');
+  }, 20000);
+
+  test('replaces an existing .corrupt file with the newest corrupt config', async () => {
+    const dataDirectory = makeRoot();
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    fs.writeFileSync(`${configPath}.corrupt`, 'older corrupt file');
+    fs.writeFileSync(configPath, '{"newer');
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    await server.stop();
+    expect(fs.readFileSync(`${configPath}.corrupt`, 'utf8')).toBe('{"newer');
+  }, 20000);
+
+  test('names the data directory when the legacy migration fails', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    fs.writeFileSync(path.join(legacyDirectory, 'babelpod.config.json'), '{}');
+    const copySpy = jest.spyOn(fs, 'cpSync').mockImplementation(() => { throw new Error('disk full'); });
+    try {
+      expect(() => migrateLegacyData(legacyDirectory, dataDirectory, { info: () => {} }))
+        .toThrow(`data directory ${dataDirectory}: disk full`);
+    } finally {
+      copySpy.mockRestore();
+    }
+  });
+
+  test('flushes copied files to disk before the rename', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    fs.mkdirSync(path.join(legacyDirectory, '.matter-storage'));
+    fs.writeFileSync(path.join(legacyDirectory, '.matter-storage', 'fabric'), 'secret');
+    const order = [];
+    const originalRename = fs.renameSync;
+    const syncSpy = jest.spyOn(fs, 'fsyncSync').mockImplementation(() => { order.push('fsync'); });
+    const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => { order.push('rename'); return originalRename(from, to); });
+    try {
+      migrateLegacyData(legacyDirectory, dataDirectory, { info: () => {} });
+    } finally {
+      syncSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+    expect(order.indexOf('fsync')).toBeGreaterThanOrEqual(0);
+    expect(order.lastIndexOf('fsync')).toBeLessThan(order.indexOf('rename'));
+  });
 
   test('keeps an unreadable config file as .corrupt instead of overwriting it', async () => {
     const dataDirectory = makeRoot();
@@ -797,8 +887,7 @@ describe('BABELPOD_DATA_DIR', () => {
     expect(errorLines[0]).toContain(path.join(blocker, 'data'));
   }, 20000);
 
-  const runningAsRoot = process.getuid && process.getuid() === 0;
-  (runningAsRoot ? test.skip : test)('exits with one clear error line when the directory is not writable', async () => {
+  unlessRoot('exits with one clear error line when the directory is not writable', async () => {
     const dataDirectory = makeRoot();
     fs.chmodSync(dataDirectory, 0o500);
     try {
