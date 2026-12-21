@@ -526,4 +526,13 @@ describe('Web UI — settings ranges match the server', () => {
     expect(field('settingsError').textContent).toBe('');
     expect(field('saveSettingsButton').textContent).toBe('Saved ✓');
   });
+
+  test('a stored pair that breaks the rule shows a notice with the rule', () => {
+    expect(field('autoOffPairNotice').style.display).toBe('none');
+    fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 });
+    expect(field('autoOffPairNotice').style.display).toBe('');
+    expect(field('autoOffPairNotice').textContent).toContain('at least 3 dB below the silence threshold');
+    fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -53 });
+    expect(field('autoOffPairNotice').style.display).toBe('none');
+  });
 });

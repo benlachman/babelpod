@@ -461,6 +461,7 @@
               <input type="checkbox" id="settingsAutoOffEnabled" onchange="updateAutoOffDetails()" style="transform: scale(1.1); accent-color: #fe0000;" />
               Turn the turntable off after silence
             </label>
+            <p id="autoOffPairNotice" role="status" style="display: none; font-size: 0.85rem; color: #f44336; margin: 0.35rem 0 0;">The stored noise floor and silence threshold need fixing: the noise floor must be at least 3 dB below the silence threshold, or silence auto-off never fires. Adjust them under Advanced and save.</p>
             <p id="autoOffDisabledHint" style="font-size: 0.8rem; color: #999; margin: 0.35rem 0 0;">Power stays on until you turn it off.</p>
             <div id="autoOffDetails">
               <label for="settingsAutoOffMinutes">Minutes of silence before turning off</label>
@@ -1170,6 +1171,10 @@
         document.getElementById("settingsAutoOffMinutes").value = currentConfig.autoOffSilenceMinutes ?? 20;
         document.getElementById("settingsAutoOffThresholdDb").value = currentConfig.autoOffSilenceThresholdDb ?? -43;
         document.getElementById("settingsAutoOffNoiseFloorDb").value = currentConfig.autoOffNoiseFloorDb ?? -62;
+        const storedPairIsBroken = currentConfig.autoOffNoiseFloorDb !== undefined &&
+          currentConfig.autoOffSilenceThresholdDb !== undefined &&
+          currentConfig.autoOffNoiseFloorDb > currentConfig.autoOffSilenceThresholdDb - MINIMUM_DEAD_BAND_DB;
+        document.getElementById("autoOffPairNotice").style.display = storedPairIsBroken ? "" : "none";
         document.getElementById("settingsAutoOffIdleEnabled").checked = currentConfig.autoOffIdleEnabled === true;
         document.getElementById("settingsAutoOffIdleMinutes").value = currentConfig.autoOffIdleMinutes ?? 30;
         updateAutoOffDetails();
