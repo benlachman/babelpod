@@ -40,7 +40,10 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 - **Builder:** try Raspberry Pi's newer, declarative `rpi-image-gen` first, timeboxed to one day, and fall back to `pi-gen` (Raspberry Pi's Debian-based image builder) if it isn't working by then.
 - **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and a signed update bundle (see [Updates](#updates)), both attached to the GitHub release with their source, as the AGPL requires.
 - **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, ALSA utilities, Node 24, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
-- **Image settings:** stock hostname `airspin`, so BabelPod falls back to the `AirSpin-XXXX` display name. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
+- **Image settings:** the image ships with hostname `airspin`. A oneshot unit at first boot, ordered before NetworkManager and avahi, renames it to `airspin-xxxx`, so every box has a unique, stable mDNS name. It does nothing if the name is already set.
+  - **Unit id:** the first 16 hex characters of SHA-256 of the lowercase Pi serial from `/proc/cpuinfo`. The raw serial isn't used, because the id is broadcast on the LAN. BabelPod stores the id in `/data` once computed.
+  - **Names:** `xxxx` is the last 4 hex characters of the unit id, lowercase in the hostname. The default display name is `AirSpin-XXXX`, the same 4 characters in uppercase. BabelPod treats `airspin`, `raspberrypi`, `localhost` and an empty hostname as stock.
+  - **One derivation:** the first-boot unit and `lib/unitIdentity.js` must derive the id the same way. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
 
 ### Measuring boot in CI
 
@@ -69,6 +72,7 @@ With no saved Wi-Fi network, or after factory reset, the box runs a setup networ
    - **Manufacturing:** the factory test jig generates the password (random, at least 12 characters from an alphabet without look-alike characters), writes it to the unit's `/data`, and prints it on the label next to a Wi-Fi QR code (`WIFI:T:WPA;S:AirSpin-XXXX;P:<password>;;`), so the app or the phone's camera can join without typing.
    - Factory reset keeps the password (it lives in a separate file under `/data` that reset leaves in place), so the label stays valid.
 2. **Captive portal.** DNS answers every name with the box's address, `10.42.0.1`. The portal page explains that setup happens in the AirSpin app and offers a plain web form as a fallback. Apple's captive-network check (`captive.apple.com`) gets the portal page.
+   - BabelPod's Host check (`docs/auth-design.md`) normally refuses names like `captive.apple.com`, so it's off while the box is in setup mode and back on once the box joins the home network.
 3. **The iOS app** joins the setup network itself (`NEHotspotConfiguration`, join once), then calls the provisioning API.
 4. **Provisioning API**, plain HTTP on port 80, only while in setup mode:
 
