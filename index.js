@@ -110,6 +110,8 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
+// The file as the user wrote it. Startup saves add keys to this, never the in-memory fallbacks.
+let configFileContents = {};
 
 // Never run on defaults over a config file we could not read or set aside:
 // the next save would replace it.
@@ -151,6 +153,7 @@ function loadConfig() {
     config = { ...DEFAULT_CONFIG, ...clean };
     // Even a rejected name counts: the file keeps what the user wrote until their next save
     configHadDisplayName = 'displayName' in parsed;
+    configFileContents = parsed;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     logRedacted(log, "Loaded config:", config);
   } catch (error) {
@@ -224,6 +227,18 @@ const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
 });
 
+// Writes only these keys into the config file as the user left it, so values
+// that were rejected on load stay in the file until a client saves settings.
+function persistStartupKeys(additions) {
+  try {
+    writeFileAtomically(CONFIG_PATH, JSON.stringify({ ...configFileContents, ...additions }, null, 2), console);
+    configFileContents = { ...configFileContents, ...additions };
+    config = { ...config, ...additions };
+  } catch (error) {
+    console.error("Error saving config:", error.message);
+  }
+}
+
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
 let cpuInfoText = '';
 try {
@@ -235,11 +250,11 @@ try {
 // A cloned SD card keeps the old id; that is accepted.
 const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
 if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
-if (shouldPersistUnitId) saveConfig({ unitId });
+if (shouldPersistUnitId) persistStartupKeys({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
   const defaultName = defaultDisplayName(hostname(), unitId);
-  if (defaultName !== config.displayName) saveConfig({ displayName: defaultName });
+  if (defaultName !== config.displayName) persistStartupKeys({ displayName: defaultName });
 }
 
 // =======================

@@ -126,4 +126,16 @@ describe('config loading validation', () => {
     expect(config.standardError).toContain('Ignoring invalid allowedHosts in config file');
     expect(config.fileAfterStart).toBe(JSON.stringify(fileContents));
   });
+
+  test('the first-start unitId save adds only unitId and leaves rejected values in the file untouched', async () => {
+    const fileContents = {
+      displayName: 'Kept Name', autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55, defaultVolume: 500
+    };
+    const config = await loadedConfigFor(fileContents);
+    expect(config.autoOffNoiseFloorDb).toBe(-62); // in memory the defaults apply
+    expect(config.unitId).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.parse(config.fileAfterStart)).toEqual({ ...fileContents, unitId: config.unitId });
+    expect(config.fileAfterStart).toContain('"autoOffNoiseFloorDb": -55');
+  });
+
 });
