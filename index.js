@@ -21,7 +21,7 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
-const { createLogger } = require('./lib/logger');
+const { createLogger, redactSecrets, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
 const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
@@ -149,7 +149,7 @@ function loadConfig() {
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
-    log.debug("Loaded config:", config);
+    log.debug("Loaded config:", redactSecrets(config));
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
@@ -177,7 +177,7 @@ function saveConfig(partial) {
     // Only adopt the new values once they are on disk
     config = updatedConfig;
     saved = true;
-    log.debug("Config saved:", config);
+    log.debug("Config saved:", redactSecrets(config));
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
@@ -817,8 +817,9 @@ async function startTurntablePlug() {
     updateAutoOffArming();
     broadcastTurntablePower();
   } catch (e) {
-    console.error("Turntable plug setup failed:", e.message);
-    io.emit('serverError', { message: `Turntable plug setup failed: ${e.message}` });
+    const reason = redactText(e.message, [config.turntablePlugPairingCode]);
+    console.error("Turntable plug setup failed:", reason);
+    io.emit('serverError', { message: `Turntable plug setup failed: ${reason}` });
   }
 }
 startTurntablePlug();
@@ -1600,7 +1601,7 @@ io.on('connection', socket => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
 
-    log.debug("Updating config:", data);
+    log.debug("Updating config:", redactSecrets(data));
     const oldDisplayName = config.displayName;
 
     // Only allow known fields
@@ -1680,8 +1681,9 @@ io.on('connection', socket => {
     commissionTurntablePlug(pairingCode)
       .then(() => io.emit('status', { message: 'Turntable plug commissioned' }))
       .catch(e => {
-        console.error("Plug commissioning failed:", e.message);
-        io.emit('serverError', { message: `Plug setup failed: ${e.message}` });
+        const reason = redactText(e.message, [pairingCode]);
+        console.error("Plug commissioning failed:", reason);
+        io.emit('serverError', { message: `Plug setup failed: ${reason}` });
       });
   });
 
