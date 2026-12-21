@@ -167,9 +167,16 @@ tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev 
 # (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
 perl_modules=$(for script in $perl_scripts; do
   grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '{ print $2 }'; done | sort -u)
+# Some modules open /dev/null as they load: a private /dev with only that (the host's is never mounted).
+# The last line must be the sentinel, so a perl that dies or exits early fails the check.
+mount -t tmpfs -o mode=755 tmpfs "$mount_point/dev" && mknod -m 666 "$mount_point/dev/null" c 1 3
 # shellcheck disable=SC2016,SC2086 # perl code in single quotes; one argument per module
-missing_modules=$(chroot "$mount_point" /usr/bin/perl -e 'for (@ARGV) { (my $file = "$_.pm") =~ s{::}{/}g;
-  next if eval { require $file; 1 }; print "$_\n"; print STDERR "  $_: ", (split /\n/, $@)[0], "\n" }' $perl_modules)
+module_check=$(chroot "$mount_point" /usr/bin/perl -e 'for (@ARGV) { (my $file = "$_.pm") =~ s{::}{/}g;
+  next if eval { require $file; 1 }; print "$_\n"; print STDERR "  $_: ", (split /\n/, $@)[0], "\n" }
+  print "all-modules-checked\n"' $perl_modules)
+umount "$mount_point/dev" || exit 1
+check "every perl module the scripts use was checked ($(echo "$perl_modules" | grep -c .))" test "$(echo "$module_check" | tail -n 1)" = all-modules-checked
+missing_modules=$(echo "$module_check" | grep -v '^all-modules-checked$')
 perl_failures=$(for module in $missing_modules; do
   grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module\b" $perl_scripts; done | sort -u)
 echo "Perl modules not in perl-base: ${missing_modules:-none}" | paste -sd' '
