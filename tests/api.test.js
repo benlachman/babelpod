@@ -1,15 +1,17 @@
 const { io: ioClient } = require('socket.io-client');
 const path = require('path');
 
-// The server is a single-file app that binds on require.
-// We start it as a child process with DISABLE_PCM=1 to skip ALSA scanning.
-const { spawn } = require('child_process');
+// The server is a single-file app that binds on require. It runs as a child
+// process (tests/helpers/server.js) on a free port with DISABLE_PCM=1 to skip
+// ALSA scanning.
+const { startServer: startTestServer } = require('./helpers/server');
 
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
 
-const TEST_PORT = 3999;
+// The main server's port, free when beforeAll starts it
+let TEST_PORT;
 const DATA_DIRECTORY = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-api-data-'));
 // A stand-in `arecord` (first on PATH for the server) that streams a steady
 // 2-channel S16_LE tone at 0.1 full scale (-20 dBFS) in real time
@@ -17,7 +19,7 @@ const FAKE_BIN_DIRECTORY = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-fake-
 const TONE_LEVEL_DB = -20;
 // rebootHost runs this instead of rebooting the machine running the tests
 const REBOOT_MARKER = path.join(os.tmpdir(), `babelpod-reboot-marker-${process.pid}`);
-let serverProcess;
+let mainServer;
 let client;
 
 function connectClient(opts = {}, port = TEST_PORT) {
@@ -62,7 +64,7 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-beforeAll((done) => {
+beforeAll(async () => {
   const fakeArecordPath = path.join(FAKE_BIN_DIRECTORY, 'arecord');
   fs.writeFileSync(fakeArecordPath, `#!${process.execPath}
 const chunk = Buffer.alloc(4096);
@@ -76,38 +78,19 @@ require('fs').writeFileSync(require('path').join(__dirname, 'aplay-' + device + 
 process.stdin.resume();
 `, { mode: 0o755 });
 
-  serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, PATH: `${FAKE_BIN_DIRECTORY}${path.delimiter}${process.env.PATH}`, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: DATA_DIRECTORY, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
-    stdio: ['pipe', 'pipe', 'pipe']
+  mainServer = await startTestServer({
+    dataDirectory: DATA_DIRECTORY,
+    environment: { PATH: `${FAKE_BIN_DIRECTORY}${path.delimiter}${process.env.PATH}`, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` }
   });
+  TEST_PORT = mainServer.port;
+}, 30000); // the helper allows 10 s for the server to start
 
-  // Wait for the server to start listening
-  serverProcess.stdout.on('data', (data) => {
-    if (data.toString().includes('Babelpod listening')) {
-      done();
-    }
-  });
-
-  serverProcess.on('error', (err) => done(err));
-});
-
-afterAll((done) => {
+afterAll(async () => {
   fs.rmSync(REBOOT_MARKER, { force: true });
   fs.rmSync(DATA_DIRECTORY, { recursive: true, force: true });
   fs.rmSync(FAKE_BIN_DIRECTORY, { recursive: true, force: true });
   if (client) client.disconnect();
-  if (serverProcess) {
-    const killTimer = setTimeout(() => {
-      if (serverProcess && !serverProcess.killed) serverProcess.kill('SIGKILL');
-    }, 2000);
-    serverProcess.on('exit', () => {
-      clearTimeout(killTimer);
-      done();
-    });
-    serverProcess.kill('SIGTERM');
-  } else {
-    done();
-  }
+  await mainServer?.stop();
 });
 
 afterEach(() => {
@@ -385,7 +368,7 @@ describe('Socket.IO API Contract', () => {
   describe('Input control', () => {
     test('setInput to void emits input event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const inputPromise = waitForEvent(client, 'input');
       client.emit('setInput', { id: 'void' });
@@ -415,7 +398,7 @@ describe('Socket.IO API Contract', () => {
   describe('Output control', () => {
     test('setOutput emits output event with ids array', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const outputPromise = waitForEvent(client, 'output');
       client.emit('setOutput', { ids: [] });
@@ -450,8 +433,8 @@ describe('Socket.IO API Contract', () => {
       const serverErrors = collectServerErrors(client);
       let serverLog = '';
       const appendLog = data => { serverLog += data; };
-      serverProcess.stdout.on('data', appendLog);
-      serverProcess.stderr.on('data', appendLog);
+      mainServer.child.stdout.on('data', appendLog);
+      mainServer.child.stderr.on('data', appendLog);
 
       const [killedPid, keptPid] = await selectLocalOutputs(client, ['plughw:7,0', 'plughw:8,0']);
       const outputPromise = waitForEvent(client, 'output', 3000);
@@ -468,8 +451,8 @@ describe('Socket.IO API Contract', () => {
       await waitFor(() => !isRunning(keptPid));
       await sleep(300);
       expect(serverErrors).toHaveLength(1);
-      serverProcess.stdout.off('data', appendLog);
-      serverProcess.stderr.off('data', appendLog);
+      mainServer.child.stdout.off('data', appendLog);
+      mainServer.child.stderr.off('data', appendLog);
     });
 
     test('when it was the only output, the selection empties as when the last output is deselected', async () => {
@@ -488,7 +471,7 @@ describe('Socket.IO API Contract', () => {
       const state = await waitForEvent(observer, 'state');
       observer.disconnect();
       expect(state.selectedOutputs).toEqual([]);
-      expect(serverProcess.exitCode).toBeNull();
+      expect(mainServer.child.exitCode).toBeNull();
       await sleep(300);
       expect(fs.existsSync(pidFile('plughw:7,0'))).toBe(true);
       expect(Number(fs.readFileSync(pidFile('plughw:7,0'), 'utf8'))).toBe(pid);
@@ -498,7 +481,7 @@ describe('Socket.IO API Contract', () => {
   describe('Volume control', () => {
     test('setVolume emits volume event', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const volumePromise = waitForEvent(client, 'volume');
       client.emit('setVolume', { value: 75 });
@@ -508,7 +491,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setVolume with non-number is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setVolume', { value: 'loud' });
       await expect(
@@ -653,7 +636,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume for an unknown output id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 50 });
       await expect(
@@ -663,7 +646,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutputVolume with a non-number value is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutputVolume', { id: 'air:__nonexistent_device__', value: 'loud' });
       await expect(
@@ -674,6 +657,7 @@ describe('Socket.IO API Contract', () => {
     test('setOutputVolume clamps to 0-100 and broadcasts an integer outputVolume', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const capable = state.outputs.find(o => typeof o.volume === 'number');
       if (!capable) {
@@ -699,7 +683,7 @@ describe('Socket.IO API Contract', () => {
   describe('Config', () => {
     test('setConfig emits config and status events', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { defaultVolume: 60 });
@@ -726,7 +710,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig persists and sanitizes per-speaker default volumes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', {
@@ -867,7 +851,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig accepts autoOffIdleEnabled and autoOffIdleMinutes', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const configPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -878,7 +862,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores a silence threshold outside -90..-20 dBFS', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffSilenceThresholdDb: -50 });
@@ -893,7 +877,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates autoOffNoiseFloorDb', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -940,7 +924,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig validates every other scalar key by type and range', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const setConfig = async (payload) => {
         const configPromise = waitForEvent(client, 'config');
@@ -978,7 +962,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig rejects allowedHosts with too many entries, long names or odd characters', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
       const goodPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { allowedHosts: ['music.example.home', '[::1]:3000'] });
       expect((await goodPromise).allowedHosts).toEqual(['music.example.home', '::1']);
@@ -1002,7 +986,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const validConfigPromise = waitForEvent(client, 'config');
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
@@ -1019,9 +1003,12 @@ describe('Socket.IO API Contract', () => {
   });
 
   describe('Autoconnect', () => {
+    // setAutoconnect is owner-only. Take ownership rather than count on being the
+    // first client: another client still connected (a previous test's, or one that
+    // found this server by Bonjour) would otherwise keep it and the event is dropped.
     test('setAutoconnect to listening emits autoconnect state', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const autoconnectPromise = waitForEvent(client, 'autoconnect');
       client.emit('setAutoconnect', { state: 'listening' });
@@ -1031,7 +1018,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setAutoconnect to paused stops outputs and emits state', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const autoconnectPromise = waitForEvent(client, 'autoconnect');
       client.emit('setAutoconnect', { state: 'paused' });
@@ -1041,7 +1028,7 @@ describe('Socket.IO API Contract', () => {
 
     test('invalid autoconnect state is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setAutoconnect', { state: 'invalid' });
       await expect(
@@ -1053,7 +1040,7 @@ describe('Socket.IO API Contract', () => {
   describe('Payload validation', () => {
     test('setInput with missing id is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setInput', {});
       await expect(
@@ -1063,7 +1050,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setOutput with non-array ids is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setOutput', { ids: 'not-an-array' });
       await expect(
@@ -1115,20 +1102,13 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
 
   // `rebootEnvironment` is merged over the environment; a value of undefined removes the variable
   async function withServer(rebootEnvironment, run) {
-    const port = TEST_PORT + 2;
-    const environment = { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory, ...rebootEnvironment };
-    Object.keys(environment).forEach((key) => environment[key] === undefined && delete environment[key]);
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], { env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
-    await new Promise((resolve, reject) => {
-      child.on('error', reject);
-      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
-    });
-    const socket = await connectClient({}, port);
+    const server = await startTestServer({ dataDirectory, environment: rebootEnvironment });
+    const socket = await connectClient({}, server.port);
     try {
       await run(socket);
     } finally {
       socket.disconnect();
-      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+      await server.stop();
     }
   }
 
@@ -1146,7 +1126,7 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
       await sleep(1500);
       expect(events).toEqual([]);
     });
-  }, 20000);
+  }, 30000);
 
   test('with BABEL_REBOOT_COMMAND unset, the platform default applies (Linux can reboot, others cannot)', async () => {
     // Only the advertised state is checked: emitting rebootHost here would run the real default command
@@ -1158,7 +1138,7 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
         expect(state).not.toHaveProperty('canRebootHost');
       }
     });
-  }, 20000);
+  }, 30000);
 });
 
 describe('Local output whose aplay cannot start', () => {
@@ -1170,16 +1150,9 @@ describe('Local output whose aplay cannot start', () => {
   });
 
   test('a missing aplay binary deselects the output with one message and the server keeps running', async () => {
-    const port = TEST_PORT + 3;
     // No aplay anywhere on PATH, so the spawn fails (error then close, no exit)
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, PATH: emptyBinDirectory, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    await new Promise((resolve, reject) => {
-      child.on('error', reject);
-      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
-    });
+    const server = await startTestServer({ dataDirectory, environment: { PATH: emptyBinDirectory } });
+    const { child, port } = server;
     const socket = await connectClient({}, port);
     try {
       await becomeOwner(socket);
@@ -1200,9 +1173,9 @@ describe('Local output whose aplay cannot start', () => {
       expect(child.exitCode).toBeNull();
     } finally {
       socket.disconnect();
-      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+      await server.stop();
     }
-  }, 20000);
+  }, 30000);
 });
 
 describe('BABELPOD_DATA_DIR', () => {
@@ -1215,38 +1188,20 @@ describe('BABELPOD_DATA_DIR', () => {
     return root;
   }
 
-  // Start a server on the data directory, wait until it listens, and return its output.
-  function startServer(dataDirectory, port, workingDirectory = process.cwd()) {
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-      cwd: workingDirectory,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    const exited = new Promise((resolve) => child.on('exit', resolve));
-    const output = { stdout: '', stderr: '' };
-    child.stderr.on('data', (data) => { output.stderr += data.toString(); });
-    const ready = new Promise((resolve) => {
-      child.stdout.on('data', (data) => {
-        output.stdout += data.toString();
-        if (output.stdout.includes('Babelpod listening')) resolve();
-      });
-    });
-    const stop = () => new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
-    return { ready, stop, exited, output };
-  }
+  // Start a server on the data directory on a free port and wait until it
+  // listens; `{ waitUntilListening: false }` for one expected to exit.
+  const startServer = (dataDirectory, options = {}) => startTestServer({ dataDirectory, ...options });
 
   test('creates a missing directory and starts with defaults when the config file is corrupt', async () => {
     const dataDirectory = path.join(makeRoot(), 'nested', 'deeper');
     expect(fs.existsSync(dataDirectory)).toBe(false);
     // Corrupt config can only exist once the directory does, so check creation first
-    const first = startServer(dataDirectory, TEST_PORT + 1);
-    await first.ready;
+    const first = await startServer(dataDirectory);
     expect(fs.statSync(dataDirectory).isDirectory()).toBe(true);
     await first.stop();
 
     fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), '');
-    const second = startServer(dataDirectory, TEST_PORT + 1);
-    await second.ready;
+    const second = await startServer(dataDirectory);
     await second.stop();
     expect(second.output.stderr).toContain('Error parsing config file, using defaults');
   }, 30000);
@@ -1255,20 +1210,18 @@ describe('BABELPOD_DATA_DIR', () => {
     const dataDirectory = makeRoot();
     const staleFile = path.join(dataDirectory, '.babelpod.config.json.123.tmp');
     fs.writeFileSync(staleFile, '{"partial');
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
+    const server = await startServer(dataDirectory);
     await server.stop();
     expect(fs.existsSync(staleFile)).toBe(false);
-  }, 20000);
+  }, 30000);
 
   const runningAsRoot = process.getuid && process.getuid() === 0;
   const unlessRoot = runningAsRoot ? test.skip : test;
 
   unlessRoot('does not update the in-memory config when the save fails', async () => {
     const dataDirectory = makeRoot();
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
-    const socket = await connectClient({}, TEST_PORT + 1);
+    const server = await startServer(dataDirectory);
+    const socket = await connectClient({}, server.port);
     await becomeOwner(socket);
     const originalVolume = socket._bufferedState.config.defaultVolume;
     // A read-only directory makes the atomic write fail
@@ -1280,19 +1233,18 @@ describe('BABELPOD_DATA_DIR', () => {
     } finally {
       fs.chmodSync(dataDirectory, 0o700);
     }
-    const second = await connectClient({}, TEST_PORT + 1);
+    const second = await connectClient({}, server.port);
     const reconnected = await waitForEvent(second, 'state');
     expect(reconnected.config.defaultVolume).toBe(originalVolume);
     second.disconnect();
     socket.disconnect();
     await server.stop();
-  }, 20000);
+  }, 30000);
 
   unlessRoot('a failed input gain save sends a serverError', async () => {
     const dataDirectory = makeRoot();
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
-    const socket = await connectClient({}, TEST_PORT + 1);
+    const server = await startServer(dataDirectory);
+    const socket = await connectClient({}, server.port);
     await becomeOwner(socket);
     fs.chmodSync(dataDirectory, 0o500);
     try {
@@ -1304,19 +1256,17 @@ describe('BABELPOD_DATA_DIR', () => {
     }
     socket.disconnect();
     await server.stop();
-  }, 20000);
+  }, 30000);
 
   test('persists the unit id in the config file and reuses it on restart', async () => {
     const dataDirectory = makeRoot();
-    const first = startServer(dataDirectory, TEST_PORT + 1);
-    await first.ready;
+    const first = await startServer(dataDirectory);
     await first.stop();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     const { unitId } = JSON.parse(fs.readFileSync(configPath, 'utf8'));
     expect(unitId).toMatch(/^[0-9a-f]{16}$/);
 
-    const second = startServer(dataDirectory, TEST_PORT + 1);
-    await second.ready;
+    const second = await startServer(dataDirectory);
     await second.stop();
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).unitId).toBe(unitId);
   }, 30000);
@@ -1325,26 +1275,26 @@ describe('BABELPOD_DATA_DIR', () => {
     const dataDirectory = makeRoot();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     fs.mkdirSync(configPath); // reading a directory fails with EISDIR
-    const server = startServer(dataDirectory, TEST_PORT + 1);
+    const server = await startServer(dataDirectory, { waitUntilListening: false });
     expect(await server.exited).toBe(1);
     const errorLines = server.output.stderr.trim().split('\n');
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain(`Fatal: cannot read config file ${configPath}`);
     expect(fs.statSync(configPath).isDirectory()).toBe(true);
-  }, 20000);
+  }, 30000);
 
   unlessRoot('exits instead of running on defaults when the config file is not readable', async () => {
     const dataDirectory = makeRoot();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     fs.writeFileSync(configPath, '{"displayName":"Keep"}');
     fs.chmodSync(configPath, 0o000);
-    const server = startServer(dataDirectory, TEST_PORT + 1);
+    const server = await startServer(dataDirectory, { waitUntilListening: false });
     expect(await server.exited).toBe(1);
     expect(server.output.stderr.trim().split('\n')).toHaveLength(1);
     expect(server.output.stderr).toContain('Fatal: cannot read config file');
     fs.chmodSync(configPath, 0o600);
     expect(fs.readFileSync(configPath, 'utf8')).toBe('{"displayName":"Keep"}');
-  }, 20000);
+  }, 30000);
 
   test('exits when a corrupt config file cannot be moved aside', async () => {
     const dataDirectory = makeRoot();
@@ -1353,22 +1303,21 @@ describe('BABELPOD_DATA_DIR', () => {
     // A non-empty directory in the way makes the rename fail
     fs.mkdirSync(`${configPath}.corrupt`);
     fs.writeFileSync(path.join(`${configPath}.corrupt`, 'file'), 'x');
-    const server = startServer(dataDirectory, TEST_PORT + 1);
+    const server = await startServer(dataDirectory, { waitUntilListening: false });
     expect(await server.exited).toBe(1);
     expect(server.output.stderr).toContain('could not be moved to');
     expect(fs.readFileSync(configPath, 'utf8')).toBe('{"broken');
-  }, 20000);
+  }, 30000);
 
   test('replaces an existing .corrupt file with the newest corrupt config', async () => {
     const dataDirectory = makeRoot();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     fs.writeFileSync(`${configPath}.corrupt`, 'older corrupt file');
     fs.writeFileSync(configPath, '{"newer');
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
+    const server = await startServer(dataDirectory);
     await server.stop();
     expect(fs.readFileSync(`${configPath}.corrupt`, 'utf8')).toBe('{"newer');
-  }, 20000);
+  }, 30000);
 
   test('names the data directory when the legacy migration fails', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
@@ -1408,9 +1357,8 @@ describe('BABELPOD_DATA_DIR', () => {
     const dataDirectory = makeRoot();
     const configPath = path.join(dataDirectory, 'babelpod.config.json');
     fs.writeFileSync(configPath, '{"displayName": "Kitch');
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
-    const socket = await connectClient({}, TEST_PORT + 1);
+    const server = await startServer(dataDirectory);
+    const socket = await connectClient({}, server.port);
     await becomeOwner(socket);
     socket.emit('setConfig', { defaultVolume: 33 });
     await waitForEvent(socket, 'status');
@@ -1426,13 +1374,12 @@ describe('BABELPOD_DATA_DIR', () => {
     fs.writeFileSync(path.join(dataDirectory, 'x.tmp'), 'keep me');
     fs.writeFileSync(path.join(dataDirectory, '.other.tmp'), 'keep me too');
     fs.writeFileSync(path.join(dataDirectory, '.babelpod.config.json.42.tmp'), 'stale');
-    const server = startServer(dataDirectory, TEST_PORT + 1);
-    await server.ready;
+    const server = await startServer(dataDirectory);
     await server.stop();
     const remaining = fs.readdirSync(dataDirectory);
     expect(remaining).toEqual(expect.arrayContaining(['.other.tmp', 'x.tmp']));
     expect(remaining).not.toContain('.babelpod.config.json.42.tmp');
-  }, 20000);
+  }, 30000);
 
   test('in the app directory it removes only stale atomic-write temporary files', () => {
     const { removeStaleTemporaryFiles } = require('../lib/dataDirectory');
@@ -1460,21 +1407,13 @@ describe('BABELPOD_DATA_DIR', () => {
     }
     fs.writeFileSync(path.join(appDirectory, '.clients.json.42.tmp'), 'stale');
     fs.writeFileSync(path.join(appDirectory, 'x.tmp'), 'keep');
-    const environment = { ...process.env, BABEL_PORT: String(TEST_PORT + 1), DISABLE_PCM: '1' };
-    delete environment.BABELPOD_DATA_DIR;
-    const child = spawn(process.execPath, [path.join(appDirectory, 'index.js')], { env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
-    await new Promise((resolve) => {
-      let stdout = '';
-      child.stdout.on('data', (data) => {
-        stdout += data;
-        if (stdout.includes('Babelpod listening')) resolve();
-      });
-    });
-    await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    // No dataDirectory: BABELPOD_DATA_DIR is left unset
+    const server = await startTestServer({ script: path.join(appDirectory, 'index.js') });
+    await server.stop();
     const remaining = fs.readdirSync(appDirectory);
     expect(remaining).toContain('x.tmp');
     expect(remaining).not.toContain('.clients.json.42.tmp');
-  }, 20000);
+  }, 30000);
 
   test('carries paired clients across when moving to BABELPOD_DATA_DIR', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
@@ -1498,35 +1437,34 @@ describe('BABELPOD_DATA_DIR', () => {
     const root = makeRoot();
     const blocker = path.join(root, 'a-file');
     fs.writeFileSync(blocker, '');
-    const server = startServer(path.join(blocker, 'data'), TEST_PORT + 1);
+    const server = await startServer(path.join(blocker, 'data'), { waitUntilListening: false });
     expect(await server.exited).toBe(1);
     const errorLines = server.output.stderr.trim().split('\n');
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain('Fatal: BABELPOD_DATA_DIR');
     expect(errorLines[0]).toContain(path.join(blocker, 'data'));
-  }, 20000);
+  }, 30000);
 
   unlessRoot('exits with one clear error line when the directory is not writable', async () => {
     const dataDirectory = makeRoot();
     fs.chmodSync(dataDirectory, 0o500);
     try {
-      const server = startServer(dataDirectory, TEST_PORT + 1);
+      const server = await startServer(dataDirectory, { waitUntilListening: false });
       expect(await server.exited).toBe(1);
       expect(server.output.stderr.trim().split('\n')).toHaveLength(1);
       expect(server.output.stderr).toContain('is not usable');
     } finally {
       fs.chmodSync(dataDirectory, 0o700);
     }
-  }, 20000);
+  }, 30000);
 
   test('resolves a relative path against the working directory and logs it', async () => {
     const root = fs.realpathSync(makeRoot());
-    const server = startServer('relative-data', TEST_PORT + 1, root);
-    await server.ready;
+    const server = await startServer('relative-data', { workingDirectory: root });
     await server.stop();
     expect(fs.statSync(path.join(root, 'relative-data')).isDirectory()).toBe(true);
     expect(server.output.stdout).toContain(`Data directory: ${path.join(root, 'relative-data')}`);
-  }, 20000);
+  }, 30000);
 
   test('finishes an interrupted migration and ignores a half-copied leftover', () => {
     const { migrateLegacyData } = require('../lib/dataDirectory');
