@@ -9,7 +9,7 @@ Status 2026-12-21. Nothing here has been sent upstream. `afaden/babelpod` is rea
 - No tests, no CI, no lockfile, no CONTRIBUTING file (GitHub's community profile lists none; the README "Contributing" heading is empty).
 - Dependencies: `airtunes2` pinned to ciderapp/node_airtunes2 `a8df031` by git URL, `express ^4.17.1`, `mdns-js ^1.0.3`, `socket.io ^2.2.0`. No Node version stated. A fresh install resolves 17 `npm audit` findings (1 critical).
 - Activity: 22 open issues, 1 open PR (#31 by DerDaku, 2023-11-13, no maintainer comment in 2+ years). The owner last replied to issues in 2023; issues are answered by community members. A PR would likely sit unreviewed. Merge is unlikely; the value is mostly a public record and help to other users.
-- Our own earlier PRs on afaden (#33, #34) were opened and closed by mistake from our side; nothing is pending there.
+- Two PRs from our account exist on afaden and are closed: #33 (opened and closed 2026-05-13) and #34 (opened and closed 2026-12-21; opened by mistake). Nothing is pending there.
 
 ## Candidate changes
 
