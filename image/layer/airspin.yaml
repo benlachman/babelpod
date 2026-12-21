@@ -68,9 +68,10 @@ mmdebstrap:
     # bootloader EEPROM of a Pi 4 or 5; a Zero 2 W has none. raspinfo is a diagnostics
     # script that needs it. Console keyboard and font setup is for a screen and
     # keyboard, which this device never has. Autoremove then drops what only these
-    # needed (binutils, perl), and the remaining man pages and Debian changelogs go;
-    # copyright files stay.
-    - chroot "$1" apt-get purge --autoremove --yes rpi-eeprom raspinfo console-setup keyboard-configuration kbd xkb-data
+    # needed, and, with recommends not counted, what nothing depends on (binutils,
+    # perl, make). The remaining man pages and Debian changelogs go; copyright files stay.
+    - chroot "$1" apt-get purge --autoremove --yes -o APT::AutoRemove::RecommendsImportant=false
+        rpi-eeprom raspinfo console-setup keyboard-configuration kbd xkb-data
     - rm -rf "$1"/usr/share/man/*
     - find "$1/usr/share/doc" -name 'changelog*' -delete
     # Boot-time budget: nothing here may run on a device with no apt access,

@@ -6,6 +6,12 @@
 #        sudo image/smoke-test.sh --self-test    (checks the cleanup guard; needs no image)
 set -uo pipefail
 
+# Root filesystem budget in MiB used (df), a little above the size reached when it was
+# set, so the image can't grow unnoticed. Raising it is a deliberate change: do it in
+# its own commit and record what grew, and why, in docs/baselines.md. The design
+# target is 600 MB, 572 MiB (docs/firmware-image.md).
+root_used_limit_mib=600
+
 # Everything cleanup() reads is set here, before the trap, so an early failure
 # can't make cleanup itself fail.
 scratch_directory=
@@ -109,7 +115,7 @@ mkdir "$boot_mount_point"
 mount -o ro "${loop_device}p1" "$boot_mount_point"
 # Root size report. The summary renders it, so keep the listings inside a code block.
 root_used_mib=$(( $(df --output=used -k "$mount_point" | tail -1) / 1024 ))
-echo "Root filesystem used: ${root_used_mib} MiB"
+echo "Root filesystem used: ${root_used_mib} MiB of a ${root_used_limit_mib} MiB limit"
 echo '```'
 echo "Largest directories (MiB, du -x, three levels deep):"
 du -x -m -d 3 "$mount_point" 2>/dev/null | sort -rn | head -40 | sed "s|$mount_point||"
@@ -118,6 +124,7 @@ echo "Largest packages (KiB installed, from the image's dpkg status):"
 dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
 echo '```'
 
+check "root filesystem uses ${root_used_mib} MiB, within the ${root_used_limit_mib} MiB limit" test "$root_used_mib" -le "$root_used_limit_mib"
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
 check "node is 24.x" bash -c "chroot '$mount_point' /usr/local/bin/node --version | grep -q '^v24\.'"
