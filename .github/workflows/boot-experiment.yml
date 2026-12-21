@@ -1,0 +1,23 @@
+name: Boot experiment (temporary)
+on:
+  pull_request:
+    paths: ['.github/workflows/boot-experiment.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - name: Look for by-slot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50793836246 --repo benlachman/babelpod -D dl
+          xz -dc dl/*/*.img.xz > disk.img
+          loop=$(sudo losetup -Pf --show disk.img)
+          mkdir root; sudo mount -o ro ${loop}p2 root
+          cat root/etc/fstab
+          sudo grep -rIl 'by-slot' root/etc root/usr/lib/udev root/usr/lib/systemd root/usr/share/initramfs-tools root/usr/lib/initramfs-tools root/usr/sbin root/usr/bin 2>/dev/null | head -20
+          for f in $(sudo grep -rIl 'by-slot' root/etc/udev root/usr/lib/udev 2>/dev/null | head -5); do echo "=== $f"; sudo cat $f; done
