@@ -258,10 +258,10 @@ describe('Web UI — silence auto-off (settings)', () => {
     expect(document.getElementById('autoOffDisabledHint').style.display).toBe('');
   });
 
-  test('Save Settings sends the auto-off fields, clamped to the AirSpin ranges', () => {
+  test('Save Settings sends the auto-off fields; an empty field keeps the current value', () => {
     loadUi();
     fire('state', { ...baseState, outputs, config: autoOffConfig, ...plugged });
-    document.getElementById('settingsAutoOffMinutes').value = '500';
+    document.getElementById('settingsAutoOffMinutes').value = '240';
     document.getElementById('settingsAutoOffThresholdDb').value = '-40.4';
     document.getElementById('settingsAutoOffNoiseFloorDb').value = '';
     document.getElementById('saveSettingsButton').click();
@@ -271,8 +271,9 @@ describe('Web UI — silence auto-off (settings)', () => {
       autoOffEnabled: true,
       autoOffSilenceMinutes: 240,
       autoOffSilenceThresholdDb: -40,
-      autoOffNoiseFloorDb: -62, // empty field keeps the current value
+      autoOffNoiseFloorDb: -62,
     });
+    expect(document.getElementById('settingsError').textContent).toBe('');
   });
 
   test('Save Settings leaves auto-off out when no plug is configured', () => {
@@ -420,5 +421,109 @@ describe('Web UI — input gain and level meter', () => {
     expect(bar().classList.contains('clipping')).toBe(true);
     fire('inputLevel', { peakDb: -90, rmsDb: -90 });
     expect(bar().style.width).toBe('0%');
+  });
+});
+
+describe('Web UI — settings ranges match the server', () => {
+  const outputs = [{ id: 'air:Kitchen', name: 'Kitchen - AirPlay', volume: 40 }];
+  const config = {
+    displayName: 'PattyPi', defaultVolume: 50, autoOffEnabled: true, autoOffSilenceMinutes: 20,
+    autoOffSilenceThresholdDb: -43, autoOffNoiseFloorDb: -62, autoOffIdleEnabled: true, autoOffIdleMinutes: 30,
+  };
+  const field = (id) => document.getElementById(id);
+  const save = () => { field('saveSettingsButton').click(); };
+  const setConfigEvents = () => emitted.filter((e) => e.event === 'setConfig');
+
+  beforeEach(() => {
+    loadUi();
+    fire('state', { ...baseState, outputs, config, turntablePower: { on: true, reachable: true } });
+  });
+
+  test('inputs carry the server ranges', () => {
+    expect(field('settingsDisplayName').maxLength).toBe(64);
+    expect([field('settingsAutoOffThresholdDb').min, field('settingsAutoOffThresholdDb').max]).toEqual(['-90', '-20']);
+    expect([field('settingsAutoOffNoiseFloorDb').min, field('settingsAutoOffNoiseFloorDb').max]).toEqual(['-90', '-30']);
+    expect([field('settingsAutoOffMinutes').min, field('settingsAutoOffMinutes').max]).toEqual(['1', '240']);
+    expect([field('settingsAutoOffIdleMinutes').min, field('settingsAutoOffIdleMinutes').max]).toEqual(['15', '240']);
+    expect([field('settingsDefaultVolume').min, field('settingsDefaultVolume').max]).toEqual(['0', '100']);
+    expect(document.querySelector('label[for="settingsDisplayName"]')).not.toBeNull();
+  });
+
+  test.each([
+    ['settingsAutoOffThresholdDb', '-19', 'Silence threshold must be from -90 to -20.'],
+    ['settingsAutoOffNoiseFloorDb', '-29', 'Noise floor must be from -90 to -30.'],
+    ['settingsAutoOffMinutes', '0', 'Silence minutes must be from 1 to 240.'],
+    ['settingsAutoOffMinutes', '241', 'Silence minutes must be from 1 to 240.'],
+    ['settingsAutoOffIdleMinutes', '14', 'Idle minutes must be from 15 to 240.'],
+  ])('%s = %s is not sent and shows an inline error', (elementId, value, message) => {
+    field(elementId).value = value;
+    save();
+    expect(setConfigEvents()).toHaveLength(0);
+    expect(field('settingsError').textContent).toBe(message);
+    expect(field(elementId).getAttribute('aria-invalid')).toBe('true');
+    expect(field(elementId).getAttribute('aria-describedby')).toBe('settingsError');
+    expect(field('saveSettingsButton').textContent).toBe('Save Settings');
+  });
+
+  test('a display name over 64 characters is not sent', () => {
+    field('settingsDisplayName').value = 'x'.repeat(65);
+    save();
+    expect(setConfigEvents()).toHaveLength(0);
+    expect(field('settingsError').textContent).toBe('Display name must be at most 64 characters.');
+    field('settingsDisplayName').value = 'x'.repeat(64);
+    save();
+    expect(setConfigEvents()).toHaveLength(1);
+    expect(field('settingsError').textContent).toBe('');
+  });
+
+  test('the noise floor must be at least 3 dB below the threshold', () => {
+    field('settingsAutoOffThresholdDb').value = '-50';
+    field('settingsAutoOffNoiseFloorDb').value = '-48';
+    save();
+    expect(setConfigEvents()).toHaveLength(0);
+    expect(field('settingsError').textContent).toBe('Noise floor must be at least 3 dB below the silence threshold.');
+    expect(field('settingsAutoOffNoiseFloorDb').closest('details').open).toBe(true);
+
+    field('settingsAutoOffNoiseFloorDb').value = '-53'; // exactly 3 dB: allowed
+    save();
+    expect(setConfigEvents()).toHaveLength(1);
+    expect(setConfigEvents()[0].data).toMatchObject({ autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -53 });
+    expect(field('settingsAutoOffNoiseFloorDb').hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  test('the pair rule uses the stored value for an empty field', () => {
+    field('settingsAutoOffThresholdDb').value = '-64'; // stored floor is -62
+    field('settingsAutoOffNoiseFloorDb').value = '';
+    save();
+    expect(setConfigEvents()).toHaveLength(0);
+  });
+
+  test('out-of-range values in switched-off sections do not block saving', () => {
+    field('settingsAutoOffIdleMinutes').value = '5';
+    field('settingsAutoOffIdleEnabled').checked = false;
+    save();
+    expect(setConfigEvents()).toHaveLength(1);
+    expect(setConfigEvents()[0].data.autoOffIdleMinutes).toBe(30);
+  });
+
+  test('the server serverError for the save appears beside the form and re-enables Save', () => {
+    save();
+    expect(field('saveSettingsButton').textContent).toBe('Saving...');
+    fire('serverError', { message: 'Default volume must be from 0 to 100; not saved.' });
+    expect(field('settingsError').textContent).toBe('Default volume must be from 0 to 100; not saved.');
+    expect(field('saveSettingsButton').textContent).toBe('Save Settings');
+    expect(field('saveSettingsButton').disabled).toBe(false);
+    fire('config', { ...config }); // the snap-back that follows must not claim success
+    expect(field('saveSettingsButton').textContent).toBe('Save Settings');
+  });
+
+  test('a successful save clears an earlier error', () => {
+    field('settingsAutoOffMinutes').value = '0';
+    save();
+    field('settingsAutoOffMinutes').value = '20';
+    save();
+    fire('config', { ...config });
+    expect(field('settingsError').textContent).toBe('');
+    expect(field('saveSettingsButton').textContent).toBe('Saved ✓');
   });
 });
