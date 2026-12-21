@@ -12,6 +12,12 @@
     STREAMING_EXPECT_AIRPLAY2  "1" if BabelPod must use its AirPlay 2 path, "0" for RAOP
     STREAMING_RECEIVER_NAME    the receiver's AirPlay name (output id is "air:<name>")
     STREAMING_CAPTURE_FIFO     FIFO the receiver writes decoded PCM to
+    STREAMING_ADVERTISE_AIRPLAY_PORT
+                               classic (AirPlay 1) shairport-sync only advertises _raop._tcp, which
+                               BabelPod does not browse. Set this to its RTSP port and the test
+                               publishes the _airplay._tcp record (without AirPlay 2 features) that
+                               a RAOP-only speaker with AirPlay discovery would, so BabelPod's
+                               RAOP path runs against a real RAOP receiver.
     STREAMING_CONTAINER        container name, for `docker logs` (sender identifiers)
     STREAMING_SECONDS          how long to stream (default 60)
     STREAMING_OUTPUT_DIRECTORY where to write artifacts (default streaming-output/<label>)
@@ -21,6 +27,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { io: connectSocket } = require('socket.io-client');
+const dnssd = require('dnssd2');
 const audio = require('./audio');
 
 const label = process.env.STREAMING_LABEL || 'airplay1';
@@ -28,6 +35,7 @@ const expectAirplay2 = process.env.STREAMING_EXPECT_AIRPLAY2 === '1';
 const receiverName = process.env.STREAMING_RECEIVER_NAME || 'BabelPodTestReceiver';
 const captureFifo = process.env.STREAMING_CAPTURE_FIFO;
 const containerName = process.env.STREAMING_CONTAINER;
+const advertiseAirplayPort = Number(process.env.STREAMING_ADVERTISE_AIRPLAY_PORT || 0);
 const streamSeconds = Number(process.env.STREAMING_SECONDS || 60);
 const outputDirectory = path.resolve(process.env.STREAMING_OUTPUT_DIRECTORY || path.join('streaming-output', label));
 const serverPort = 3998;
@@ -118,6 +126,16 @@ async function main() {
   const rawPath = path.join(outputDirectory, 'receiver-capture.raw');
   const capture = startCapture(captureFifo, rawPath);
 
+  let advertisement = null;
+  if (advertiseAirplayPort) {
+    advertisement = new dnssd.Advertisement(dnssd.tcp('airplay'), advertiseAirplayPort, {
+      name: receiverName,
+      // AirPlay 1 era feature flags: no AirPlay 2, no transient pairing (bit 48)
+      txt: { deviceid: 'AA:BB:CC:DD:EE:01', features: '0x5A7FFFF7,0x1E', model: 'ShairportSync', srcvers: '220.68' },
+    });
+    advertisement.start();
+  }
+
   const serverLogPath = path.join(outputDirectory, 'babelpod.log');
   const serverLog = fs.createWriteStream(serverLogPath);
   let serverLogText = '';
@@ -144,6 +162,7 @@ async function main() {
     // Wait for the server, then for it to discover the receiver over mDNS.
     // Listeners go on before connecting: the server sends `state` immediately.
     const receiverId = `air:${receiverName}`;
+    const ownerPromise = new Promise((resolve) => socket.once('state', (state) => resolve(state.sessionOwner)));
     const discoveredPromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Timed out waiting for BabelPod to discover "${receiverName}" over mDNS`)), 90000);
       const consider = ({ outputs }) => {
@@ -162,9 +181,12 @@ async function main() {
     const discovered = await discoveredPromise;
     console.log('Discovered receiver:', JSON.stringify(discovered));
 
-    const sessionPromise = waitForEvent(socket, 'session', () => true, 5000);
-    socket.emit('takeover');
-    await sessionPromise;
+    // The first client may already own the session; otherwise take it over
+    if (socket.id !== (await ownerPromise)) {
+      const sessionPromise = waitForEvent(socket, 'session', () => true, 5000);
+      socket.emit('takeover');
+      await sessionPromise;
+    }
 
     socket.emit('setInput', { id: 'plughw:9,9' }); // served by the stand-in arecord
     await waitForEvent(socket, 'input', (payload) => payload.id === 'plughw:9,9', 10000);
@@ -246,6 +268,7 @@ async function main() {
     failures.push(`test aborted: ${error.message}`);
   } finally {
     socket.close();
+    if (advertisement) advertisement.stop();
     server.kill('SIGTERM');
     capture.stop();
     serverLog.end();

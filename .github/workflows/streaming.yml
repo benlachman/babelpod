@@ -24,6 +24,7 @@ jobs:
             # shairport-sync 5.8.2, classic (AirPlay 1 / RAOP) build
             image: mikebrady/shairport-sync@sha256:033187aee0de4bb218d33c913c52f9a01a4f0255a316108e28ceea1cff4c2763
             expect_airplay2: '0'
+            advertise_airplay_port: '5000'
           - label: airplay2
             # shairport-sync 5.8.2, AirPlay 2 build (nqptp is inside the image)
             image: mikebrady/shairport-sync@sha256:f1529bbaada3cadfb4138200689f738b34be2a5ca8eb8493e1288a8c65b11b35
@@ -78,6 +79,7 @@ jobs:
           STREAMING_RECEIVER_NAME: ${{ env.RECEIVER_NAME }}
           STREAMING_CAPTURE_FIFO: ${{ env.RECEIVER_DIRECTORY }}/audio.pipe
           STREAMING_CONTAINER: receiver
+          STREAMING_ADVERTISE_AIRPLAY_PORT: ${{ matrix.advertise_airplay_port }}
           STREAMING_SECONDS: '60'
           STREAMING_OUTPUT_DIRECTORY: ${{ github.workspace }}/streaming-output/${{ matrix.label }}
         run: node tests/streaming/run.js
