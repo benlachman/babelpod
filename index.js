@@ -22,10 +22,14 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
+const { writeFileAtomically } = require('./lib/atomicWrite');
+const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
+const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
+const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
 // =======================
@@ -45,10 +49,26 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // =======================
 // 1b) Instance configuration
 // =======================
-const CONFIG_PATH = path.join(__dirname, 'babelpod.config.json');
+// BABELPOD_DATA_DIR holds the config file and Matter credentials (default: the app directory)
+// Unset: the app directory, exactly as before.
+let DATA_DIR = __dirname;
+if (process.env.BABELPOD_DATA_DIR) {
+  try {
+    DATA_DIR = prepareDataDirectory(process.env.BABELPOD_DATA_DIR);
+    log.info(`Data directory: ${DATA_DIR}`);
+    migrateLegacyData(__dirname, DATA_DIR, log);
+    removeStaleTemporaryFiles(DATA_DIR, log);
+  } catch (error) {
+    console.error(`Fatal: ${error.message}`);
+    process.exit(1);
+  }
+}
+const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
+  // Fallback unit id for machines without a Pi serial; generated once, then kept
+  unitId: null,
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
@@ -84,24 +104,50 @@ const DEFAULT_CONFIG = {
 };
 
 let config = { ...DEFAULT_CONFIG };
+let configHadDisplayName = false;
+
+// Never run on defaults over a config file we could not read or set aside:
+// the next save would replace it.
+function exitBecauseConfigIsUnusable(message) {
+  console.error(`Fatal: ${message}`);
+  process.exit(1);
+}
+
+function quarantineCorruptConfig() {
+  const corruptPath = `${CONFIG_PATH}.corrupt`;
+  try {
+    fs.renameSync(CONFIG_PATH, corruptPath);
+    console.error(`Corrupt config file moved to ${corruptPath}`);
+  } catch (error) {
+    exitBecauseConfigIsUnusable(`corrupt config file ${CONFIG_PATH} could not be moved to ${corruptPath}: ${error.message}`);
+  }
+}
 
 function loadConfig() {
   try {
     const data = fs.readFileSync(CONFIG_PATH, 'utf8');
     const parsed = JSON.parse(data);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('config file is not a JSON object');
+    }
     // Only keep known fields; drop legacy keys
     const clean = {};
     for (const key of Object.keys(DEFAULT_CONFIG)) {
       if (key in parsed) clean[key] = parsed[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
+    configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     console.log("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
+    } else if (error instanceof SyntaxError) {
+      console.error("Error parsing config file, using defaults:", error.message);
+      // Keep the unreadable file (one copy) so the next save can't destroy it
+      quarantineCorruptConfig();
     } else {
-      console.error("Error reading config file, using defaults:", error.message);
+      exitBecauseConfigIsUnusable(`cannot read config file ${CONFIG_PATH}: ${error.message}`);
     }
     config = { ...DEFAULT_CONFIG };
   }
@@ -113,14 +159,19 @@ function saveConfig(partial) {
   for (const key of Object.keys(DEFAULT_CONFIG)) {
     if (key in partial) clean[key] = partial[key];
   }
-  config = { ...config, ...clean };
+  const updatedConfig = { ...config, ...clean };
+  let saved = false;
   try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2), console);
+    // Only adopt the new values once they are on disk
+    config = updatedConfig;
+    saved = true;
     console.log("Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
   io.emit('config', publicConfig());
+  return saved;
 }
 
 // Config as broadcast to clients — omits the Matter pairing code, which is a
@@ -131,14 +182,6 @@ function publicConfig() {
 }
 
 loadConfig();
-
-// Bluetooth support - optional, may not be available on all systems
-let blue = null;
-try {
-  blue = require('bluetoothctl');
-} catch (e) {
-  console.log("Bluetooth support not available (bluetoothctl module not found)");
-}
 
 // =======================
 // 2) Basic server setup
@@ -167,12 +210,37 @@ const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
 });
 
+// Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
+let cpuInfoText = '';
+try {
+  cpuInfoText = fs.readFileSync('/proc/cpuinfo', 'utf8');
+} catch (error) {
+  // No /proc/cpuinfo (e.g. macOS): fall through to the persisted or random id
+}
+// The id is an identifier, not a secret: it is broadcast on the LAN, so nothing may authenticate with it.
+// A cloned SD card keeps the old id; that is accepted.
+const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
+if (shouldPersistUnitId) saveConfig({ unitId });
+// A display name the user set is never replaced; only the default is chosen here
+if (!configHadDisplayName) {
+  const defaultName = defaultDisplayName(hostname(), unitId);
+  if (defaultName !== config.displayName) saveConfig({ displayName: defaultName });
+}
+
 // =======================
 // 3) Global AirTunes & local processes
 // =======================
 const airtunes = new AirTunes();
 let activeLocalOutputs = [];
 let activeAirPlayDevices = []; // Track active AirPlay devices for volume control
+// Apply better addresses that were held back while a receiver was streaming
+function settlePendingAirplayHosts() {
+  const settled = settleAirplayHosts(availableAirplayOutputs, activeAirPlayDevices);
+  if (settled === availableAirplayOutputs) return;
+  availableAirplayOutputs = settled;
+  updateAllOutputs();
+}
 airtunes.on('device', (deviceKey, status) => {
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
@@ -180,6 +248,7 @@ airtunes.on('device', (deviceKey, status) => {
   setImmediate(() => {
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
+    settlePendingAirplayHosts();
     const name = outputNameForDevice(unifiedOutputs, deviceKey);
     log.warn(`AirPlay receiver dropped: ${name} (${deviceKey})`);
     io.emit('serverError', { message: `${name} disconnected. Deselect and reselect it to reconnect.` });
@@ -566,7 +635,8 @@ async function applyTurntablePower(on) {
 // Build (lazily) the plug controller and wire its hardware-state change events.
 function createPlugController() {
   const controller = new MatterPlugController({
-    storagePath: path.join(__dirname, '.matter-storage'),
+    storagePath: path.join(DATA_DIR, '.matter-storage'),
+    logLevel: process.env.LOG_LEVEL,
     log
   });
   controller.on('change', ({ on, reachable }) => {
@@ -579,21 +649,23 @@ function createPlugController() {
 
 // Commission a new plug at runtime from a pairing code (in-app setup). Owner is
 // gated by the caller. Persists only the "configured" flag, never the code.
+const plugSetupState = { controller: null, pairedButNotSaved: false };
+
 async function commissionTurntablePlug(pairingCode) {
   if (plugIsConfigured()) throw new Error('A turntable plug is already configured');
-  if (!plugController) plugController = createPlugController();
+  plugSetupState.controller = plugController;
   try {
-    await plugController.commission(pairingCode);
-    saveConfig({ turntablePlugEnabled: true });
-    log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
-    updateAutoOffArming();
-    broadcastTurntablePower();
-  } catch (e) {
-    // Tear down the half-open controller so the setup UI stays available
-    try { await plugController.stop(); } catch (_) { /* best effort */ }
-    plugController = null;
-    throw e;
+    await commissionPlugAndSave(plugSetupState, {
+      createController: createPlugController,
+      pairingCode,
+      saveFlag: () => saveConfig({ turntablePlugEnabled: true })
+    });
+  } finally {
+    plugController = plugSetupState.controller;
   }
+  log.info(`[plug] commissioned via app: on=${plugController.isOn} reachable=${plugController.isReachable}`);
+  updateAutoOffArming();
+  broadcastTurntablePower();
 }
 
 // On boot, connect to an already-commissioned plug (credentials persist in
@@ -840,7 +912,6 @@ function applyOutputVolume(uiId) {
 
 let availablePcmOutputs = [];
 let availablePcmInputs = [];
-let availableBluetoothInputs = []; // TODO: Bluetooth input discovery not yet implemented
 let availableAirplayOutputs = [];
 let unifiedOutputs = [];
 
@@ -860,7 +931,7 @@ function scanPcmDevices() {
 // Build clean payloads for clients (strip server internals)
 function buildCleanInputs() {
   const defInputs = [{ name: 'None', id: 'void' }];
-  return defInputs.concat(availablePcmInputs, availableBluetoothInputs)
+  return defInputs.concat(availablePcmInputs)
     .map(i => ({ id: i.id, name: i.name }));
 }
 
@@ -877,6 +948,7 @@ function buildCleanOutputs() {
 function buildStatePayload() {
   const state = {
     version: 1,
+    unitId,
     sessionOwner,
     inputs: buildCleanInputs(),
     outputs: buildCleanOutputs(),
@@ -914,9 +986,11 @@ if (!process.env.DISABLE_PCM) {
   unifiedOutputs = buildUnifiedOutputs(availablePcmOutputs, availableAirplayOutputs);
   // Auto-select input on startup: prefer config default, then first available
   if (currentInput === "void" && availablePcmInputs.length > 0) {
-    const configuredInput = config.defaultInputId && availablePcmInputs.some(d => d.id === config.defaultInputId)
-      ? config.defaultInputId
-      : availablePcmInputs[0].id;
+    const { inputId: configuredInput, configuredInputUnavailable } =
+      resolveDefaultInputId(config.defaultInputId, availablePcmInputs);
+    if (configuredInputUnavailable) {
+      console.warn(`Default input ${config.defaultInputId} is not available (Bluetooth input has been removed); using ${configuredInput}`);
+    }
     console.log("Auto-selecting input:", configuredInput);
     cleanupCurrentInput();
     currentInput = configuredInput;
@@ -933,37 +1007,6 @@ if (!process.env.DISABLE_PCM) {
   }, 10000);
 } else {
   console.log("PCM device scanning disabled via DISABLE_PCM environment variable");
-}
-
-// =======================
-// 7b) Bluetooth device discovery
-// =======================
-if (blue) {
-  try {
-    blue.Bluetooth();
-    // Give bluetoothctl time to initialize before getting paired devices
-    setTimeout(() => {
-      if (blue.getPairedDevices) {
-        blue.getPairedDevices();
-      }
-    }, 5000);
-
-    blue.on(blue.bluetoothEvents.Device, function (devices) {
-      availableBluetoothInputs = [];
-      for (const device of blue.devices || []) {
-        availableBluetoothInputs.push({
-          name: 'Bluetooth: ' + device.name,
-          id: 'bluealsa:SRV=org.bluealsa,DEV=' + device.mac + ',PROFILE=a2dp',
-          mac: device.mac,
-          connected: device.connected === 'yes'
-        });
-      }
-      updateAllInputs();
-    });
-    console.log("Bluetooth device scanning enabled");
-  } catch (e) {
-    console.error("Error initializing Bluetooth:", e);
-  }
 }
 
 // =======================
@@ -984,28 +1027,18 @@ setInterval(() => {
 function upsertAirplayDevice(data, eventName) {
   airplayChurnCount++;
   try {
-    const service = parseAirplayService(data);
-    if (!service) return;
-    const existing = availableAirplayOutputs.find(o => o.host === service.host && o.port === service.port);
-    if (!existing) {
-      availableAirplayOutputs.push(service);
+    const { devices, change, service, previousHost, gainedStereo } =
+      applyAirplayAnnouncement(availableAirplayOutputs, data, activeAirPlayDevices);
+    availableAirplayOutputs = devices;
+    if (change === 'added') {
       console.log(`AirPlay device discovered: ${service.name} at ${service.host}:${service.port}`);
-      updateAllOutputs();
-      return;
-    }
-    // Keep a known stereo pair name when a re-announcement omits TXT records
-    // (common while the network is still warming up after cold boot)
-    const stereo = service.stereo ?? existing.stereo;
-    if (service.txt.length) existing.txt = service.txt;
-    if (existing.name !== service.name || existing.stereo !== stereo) {
-      if (stereo && !existing.stereo) {
-        log.info(`AirPlay device ${service.name} gained stereo pair name: ${stereo}`);
-      }
-      existing.name = service.name;
-      existing.stereo = stereo;
+    } else if (change === 'moved') {
+      console.log(`AirPlay device ${service.name} moved from ${previousHost} to ${service.host}`);
+    } else if (change === 'updated') {
+      if (gainedStereo) log.info(`AirPlay device ${service.name} gained stereo pair name: ${service.stereo}`);
       console.log(`AirPlay device updated: ${service.name} at ${service.host}:${service.port}`);
-      updateAllOutputs();
     }
+    if (change === 'added' || change === 'moved' || change === 'updated') updateAllOutputs();
   } catch (e) {
     console.error(`Error processing mDNS ${eventName}:`, e);
   }
@@ -1018,14 +1051,10 @@ browser.on('serviceDown', data => {
   airplayChurnCount++;
   try {
     if (browserRestarting) return;
-    const service = parseAirplayService(data);
-    if (!service) return;
-    const { name, host, port } = service;
-    const beforeCount = availableAirplayOutputs.length;
-    availableAirplayOutputs = availableAirplayOutputs.filter(
-      o => !(o.host === host && o.port === port)
-    );
-    if (availableAirplayOutputs.length < beforeCount) {
+    const { devices, removed } = applyAirplayGoodbye(availableAirplayOutputs, data);
+    availableAirplayOutputs = devices;
+    if (removed) {
+      const { name, host, port } = removed;
       console.log(`AirPlay device removed: ${name} at ${host}:${port}`);
 
       // Stop streaming to the removed device
@@ -1106,7 +1135,8 @@ function advertiseService() {
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
       name: config.displayName || hostname().replace('.local', ''),
       txt: {
-        info: "A BabelPod audio server"
+        info: "A BabelPod audio server",
+        id: unitId
       }
     });
     console.log("Advertising BabelPod service:", advertise);
@@ -1163,6 +1193,7 @@ function syncOutputs(newSelected) {
                   airtunes.stop(deviceKey);
                   // Remove from active AirPlay devices
                   activeAirPlayDevices = activeAirPlayDevices.filter(k => k !== deviceKey);
+                  settlePendingAirplayHosts();
                 } catch (e) {
                   console.error(`Error stopping AirPlay device ${d.host}:${d.port}:`, e);
                 }
@@ -1341,30 +1372,6 @@ io.on('connection', socket => {
         inputStream.pipe(rmsMonitor);
         io.emit('input', { id: currentInput });
         io.emit('status', { message: `Input switched to ${currentInput}` });
-      } else if (devId.includes('bluealsa') && blue) {
-        const btDevice = availableBluetoothInputs.find(d => d.id === devId);
-        if (btDevice && !btDevice.connected) {
-          io.emit('status', { message: `Connecting to Bluetooth device ${btDevice.name}...` });
-          try {
-            blue.connect(btDevice.mac);
-            const switchDevId = devId;
-            setTimeout(() => {
-              if (currentInput !== switchDevId) return;
-              if (blue.info) blue.info(btDevice.mac);
-              setTimeout(() => {
-                startArecordForDevice(switchDevId, false);
-              }, CLEANUP_DELAY);
-            }, 5000);
-            return;
-          } catch (e) {
-            console.error("Error connecting to Bluetooth device:", e);
-            io.emit('serverError', { message: `Failed to connect to Bluetooth: ${e.message}` });
-          }
-        } else {
-          setTimeout(() => {
-            startArecordForDevice(devId, false);
-          }, CLEANUP_DELAY);
-        }
       } else {
         setTimeout(() => {
           startArecordForDevice(devId, false);
@@ -1495,7 +1502,10 @@ io.on('connection', socket => {
       }
     }
 
-    saveConfig(filtered);
+    if (!saveConfig(filtered)) {
+      io.emit('serverError', { message: 'Failed to save settings' });
+      return;
+    }
     updateAutoOffArming();
 
     if (config.displayName !== oldDisplayName) {
