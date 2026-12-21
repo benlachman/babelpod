@@ -1,6 +1,6 @@
 # LAN Authentication Design
 
-Status: **proposal, not implemented.** For review before any code is written.
+Status: **approved by the product owner on Dec 21 2026; not implemented.** Implementation order: the Origin and Host checks PR first, then tokens.
 
 ## Why
 
@@ -32,7 +32,7 @@ This blocks cross-site WebSocket hijacking on its own, needs no client change, a
 ### 2. Client tokens
 
 - **Per-client tokens, issued by the unit.** Each paired client (a phone, a browser) gets its own random 256-bit token. The box stores only a SHA-256 hash of each, with a label (`"Ben's iPhone"`), its creation time and its last-used time, in the data directory (`BABELPOD_DATA_DIR`) as `clients.json`, written atomically.
-  - The work order said "per-unit pairing token". Per-client tokens cost little more and let the owner revoke one lost phone without re-pairing every other client. **Decision needed.**
+  - Per-client rather than one per-unit token, so the owner can revoke one lost phone without re-pairing every other client. (Decided.)
 - **Socket.IO:** the client sends the token in the handshake `auth` payload (`io(url, { auth: { token } })`; the Swift client's `connect(withPayload:)`). A connection without a valid token is refused with `connect_error` and message `unauthorized`. Hashes are compared in constant time.
 - **HTTP API (`/api/*`, future):** `Authorization: Bearer <token>`.
 - **Web UI:** after pairing, the token is kept in an `HttpOnly`, `SameSite=Strict` cookie, and the server accepts that cookie at the Socket.IO handshake. The page's JavaScript never sees the token.
@@ -40,7 +40,7 @@ This blocks cross-site WebSocket hijacking on its own, needs no client change, a
 
 ### 3. How a client gets a token
 
-**During first-boot setup (iOS app).** The iOS app provisions Wi-Fi over the SoftAP captive portal (see `docs/firmware-image.md`). The provisioning API's final step returns the first client token to the app. Only someone who joined the `AirSpin-XXXX` network during setup can get it. If the SoftAP network has a password printed on the box's label, that also limits who can join during the setup window.
+**During first-boot setup (iOS app).** The iOS app provisions Wi-Fi over the SoftAP captive portal (see `docs/firmware-image.md`). The provisioning API's final step returns the first client token to the app. Only someone who joined the `AirSpin-XXXX` network during setup can get it. The setup network is WPA2 with a per-unit password printed on the box's label, next to a Wi-Fi QR code, so only someone holding the box can join it (see `docs/firmware-image.md`).
 
 **Adding a client later: pairing window.** A short press of the box's button (the same GPIO button whose long hold does factory reset) opens a 2-minute pairing window, shown by the status LED. While it's open:
 
@@ -48,7 +48,7 @@ This blocks cross-site WebSocket hijacking on its own, needs no client change, a
 - The web UI shows "Press the button on your AirSpin" with the request pending, and picks up the token once it's pressed.
 - One token per request, and requests are rate-limited (5 a minute).
 
-**Approve from an already-paired client** (alternative to the button): the new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach; it costs more UI work. **Decision needed:** button only for launch, or both.
+**After launch: approve from an already-paired client.** The new client's pairing request shows up in the paired iOS app, which approves it. Useful when the box is out of reach. Launch ships with the button only. (Decided.)
 
 ### 4. Backward compatibility and rollout
 
@@ -77,9 +77,9 @@ Additions only, documented in `API.md` when implemented:
 
 Tokens travel in clear text on the LAN, so anyone who can capture traffic on the network can steal one. A follow-up could serve TLS with a self-signed certificate generated per unit at first boot, with the iOS app pinning its fingerprint during provisioning. Browsers would show a certificate warning for the web UI, which is why it isn't in the first version.
 
-## Decisions needed
+## Decisions (Dec 21 2026)
 
-1. Per-client tokens (recommended) or a single per-unit token.
-2. Pairing later on: the button only, or the button plus approval from a paired phone.
-3. Whether the SoftAP setup network has a printed password (affects the label and manufacturing).
-4. Whether to ship the Origin and Host checks first as their own PR (recommended).
+1. Per-client tokens.
+2. Pairing with the box's button only for launch; approval from a paired phone comes after launch.
+3. The setup network is WPA2 with a per-unit password printed on the label, with a Wi-Fi QR code.
+4. The Origin and Host checks ship first, as their own PR.
