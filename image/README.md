@@ -63,6 +63,8 @@ Left off on purpose: `MemoryDenyWriteExecute` (V8's JIT needs writable+executabl
 - the hostname is `airspin-XXXX` if the virtual Pi has a usable serial, otherwise stays `airspin` with `airspin-hostname.service` logging why;
 - the journal has no `EPERM`, `seccomp`, audit denial or `Operation not permitted` for `babelpod.service`.
 
+Stand-ins the harness adds to the copy: the test service, a udev rule that sets `RPI_ONBOOTDEV` on the SD card (the Pi firmware does this; the image's udev rules turn it into `/dev/disk/by-slot/*`, which `fstab` uses, and without it the boot drops to emergency mode), the kernel `snd-dummy` module for a sound card, and a `dummy0` interface when the emulated USB network has no IPv4 address yet. The kernel command line is the image's own with the root device and console swapped (`root=/dev/mmcblk0p2`, `console=ttyAMA1`). A boot takes about 3 minutes under emulation, and `babelpod.service` waits its 60 s for an IPv4 address there because the image has no wired network profile.
+
 The serial console log and the guest journal are uploaded as the `boot-test-*` artifact (7 days).
 
 **Not covered:** the Pi firmware and VideoCore boot, `config.txt` and device-tree overlays, real audio hardware (a virtual dummy card stands in), Wi-Fi and Bluetooth, the real Pi serial number, the sound card timing, and real mDNS peers (the emulated network has none, so AirPlay discovery finds nothing).
