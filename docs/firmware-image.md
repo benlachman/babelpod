@@ -38,7 +38,7 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 ## Image build
 
 - **Builder:** try Raspberry Pi's newer, declarative `rpi-image-gen` first, timeboxed to one day, and fall back to `pi-gen` (Raspberry Pi's Debian-based image builder) if it isn't working by then.
-- **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and a signed update bundle (see [Updates](#updates)), both attached to the GitHub release with their source, as the AGPL requires.
+- **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and an unsigned update bundle, attached to a draft GitHub release with their source, as the AGPL requires. The bundle is signed offline before the release is published (see [Updates](#updates)).
 - **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, ALSA utilities, Node 24, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
 - **Image settings:** the image ships with hostname `airspin`. A oneshot unit at first boot, ordered before NetworkManager and avahi, renames it to `airspin-xxxx`, so every box has a unique, stable mDNS name. It does nothing if the name is already set.
   - **Unit id:** the first 16 hex characters of SHA-256 of the lowercase Pi serial from `/proc/cpuinfo`. The raw serial isn't used, because the id is broadcast on the LAN. BabelPod stores the id in `/data` once computed.
@@ -101,7 +101,8 @@ One momentary button and one status LED on the board.
 | Action | Effect |
 |---|---|
 | Short press | Opens the 2-minute pairing window (`docs/auth-design.md`) |
-| Hold 10 s | Factory reset: the LED flashes fast, then the box wipes everything in `/data` (settings, plug pairing, paired clients, Wi-Fi, logs) except the setup-network password file, reboots and comes up in setup mode. The system partitions aren't touched. |
+| Hold 5–10 s, in setup mode only | Asks to enable developer mode, which the owner then confirms in the local web UI (see [Updates](#updates)). Releasing before 10 s keeps it from becoming a factory reset. |
+| Hold 10 s | Factory reset: the LED flashes fast, then the box wipes everything in `/data` (settings, plug pairing, paired clients, Wi-Fi, logs) except the kept file (setup-network password, "provisioned before" marker, anti-rollback minimum), turns developer mode off, reboots and comes up in setup mode. The system partitions aren't touched. |
 
 LED: on from the firmware stage then a steady blink means starting, slow blink means setup mode, solid means connected, double blink means the pairing window is open, fast blink means factory reset or an update in progress.
 
@@ -109,11 +110,20 @@ LED: on from the firmware stage then a steady blink means starting, slow blink m
 
 - **A/B with automatic rollback.** Updates write the inactive root partition. The Pi firmware's `tryboot` (via `autoboot.txt`) boots the new one once. If BabelPod doesn't report healthy within 3 minutes of boot (service up, Wi-Fi joined), the next reboot falls back to the old one. Once healthy, the new partition becomes the default.
 - **Tool:** RAUC. It supports signed bundles, A/B slots, custom bootloader hooks for `tryboot`, and adaptive updates that download only changed blocks over HTTP. Mender and SWUpdate also work but are heavier, or need a server.
-- **Signing:** the release signing key is kept offline only, never in GitHub Actions secrets. CI builds the unsigned bundle and attaches it to a draft release. Ben signs it by hand on an offline machine and uploads the signed bundle, which publishes the release. The box holds the public certificate in the read-only root and rejects anything unsigned.
-- **Anti-rollback:** each signed bundle carries the minimum version it may be installed over (`compatible` and a minimum-version field in the RAUC manifest, covered by the signature). The device refuses any bundle older than its own recorded minimum, and raises that minimum when a release sets a higher one. A forged or stale `latest.json` can't push an old, vulnerable release onto a box, because the check doesn't trust the manifest.
+- **Signing:** the release signing key is kept offline only, never in GitHub Actions secrets. CI builds the unsigned bundle and attaches it to a draft release. Ben signs it by hand on an offline machine and uploads the signed bundle, which publishes the release. The box verifies every bundle against a certificate in the read-only root and rejects anything unsigned or signed by another key (except in developer mode, below).
+- **Key rotation:** a new certificate ships inside an update signed with the old key. For that one release the box accepts both; the release after it is signed with the new key only.
+- **Anti-rollback:** each signed bundle carries the minimum version it may be installed over, in a custom field of its RAUC manifest, covered by the signature. RAUC has no built-in minimum-version check, so a custom install hook enforces it: the box refuses any bundle older than its recorded minimum, and raises the minimum when a release sets a higher one.
+  - A forged or stale `latest.json` can't push an old, vulnerable release onto a box, because the check doesn't trust the manifest.
+  - The recorded minimum lives outside `/data`, in the same kept file as the setup-network password, so factory reset can't be used to roll a box back.
 - **Size on a Zero 2 W:** a full bundle of ≤ 250 MB downloads in a few minutes on 2.4 GHz Wi-Fi. Writing 1 GB to the SD card takes about 2–4 minutes. Adaptive updates cut both for small releases. Installation runs at low I/O priority, and audio keeps playing; the switch happens at the next reboot the user chooses, or overnight with nothing playing.
 - **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256) used only to find updates; the minimum version that matters is the one inside the signed bundle.
 - **Automatic overnight updates are on by default,** with an opt-out in settings. They never install while audio is playing or has played in the last 30 minutes. The reason: if Apple breaks the AirPlay sender again, the fleet has to recover without every owner opening the app. The app also shows when an update exists and can start it at once.
+- **Developer mode (owner-installed firmware):** an owner can run their own firmware, as AGPL-3.0 section 6 requires for a consumer device and as the open-firmware decision intends.
+  - **Turning it on:** with the box in setup mode, the owner holds the button for 5 s, then confirms in the local web UI. Both steps need physical access.
+  - **Effect:** the box then accepts bundles signed with a key the owner uploads, or unsigned local bundles. Automatic updates from us turn off.
+  - **Visible:** the mode shows in the web UI and in `state` (e.g. `developerMode: true`), so the app can say the box is running owner firmware.
+  - **Turning it off:** factory reset clears developer mode and the owner's key, and restores our certificate as the only trusted one. The anti-rollback minimum still applies to our bundles afterwards.
+  - **Docs:** the README will describe the steps once the image exists.
 - **Data:** `/data` is shared by both slots, so any config format change has to work in both directions for one release, or rollback breaks settings.
 
 ## Diagnostics bundle (opt-in)
