@@ -5,16 +5,29 @@ const { spawn } = require('child_process');
 const { io: ioClient } = require('socket.io-client');
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
 const path = require('path');
 
-const PORT = 3998;
+// Ask the OS for a free port so this never collides with another test run
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.on('error', reject);
+    probe.listen(0, () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
 
-function loadedConfigFor(fileContents) {
+async function loadedConfigFor(fileContents) {
+  const PORT = await findFreePort();
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-config-test-'));
   if (fileContents !== null) {
     fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), JSON.stringify(fileContents));
   }
   return new Promise((resolve, reject) => {
+    let standardError = '';
     const serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
       env: { ...process.env, BABEL_PORT: String(PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
       stdio: ['pipe', 'pipe', 'pipe']
@@ -22,7 +35,7 @@ function loadedConfigFor(fileContents) {
     const finish = (error, config) => {
       serverProcess.kill('SIGKILL');
       fs.rmSync(dataDirectory, { recursive: true, force: true });
-      error ? reject(error) : resolve(config);
+      error ? reject(error) : resolve({ ...config, standardError });
     };
     serverProcess.stdout.on('data', data => {
       if (!data.toString().includes('Babelpod listening')) return;
@@ -32,6 +45,7 @@ function loadedConfigFor(fileContents) {
         finish(null, state.config);
       });
     });
+    serverProcess.stderr.on('data', data => { standardError += data; });
     serverProcess.on('error', finish);
   });
 }
@@ -66,5 +80,12 @@ describe('config loading validation', () => {
     expect(config.autoOffIdleEnabled).toBe(true);
     expect(config.autoOffIdleMinutes).toBe(60);
     expect(config.autoOffSilenceThresholdDb).toBe(-50);
+  });
+
+  test('logs a warning naming each rejected key and value', async () => {
+    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -10, autoOffIdleMinutes: 0 });
+    expect(config.autoOffSilenceThresholdDb).toBe(-43);
+    expect(config.standardError).toContain('Ignoring invalid autoOffSilenceThresholdDb in config file (-10)');
+    expect(config.standardError).toContain('Ignoring invalid autoOffIdleMinutes in config file (0)');
   });
 });

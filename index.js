@@ -140,7 +140,10 @@ function loadConfig() {
     }
     // Hand-edited values the server would reject over the socket fall back to defaults
     for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
-      if (key in clean && !(key in validAutoOffSettings(clean))) delete clean[key];
+      if (key in clean && !(key in validAutoOffSettings(clean))) {
+        console.warn(`Ignoring invalid ${key} in config file (${JSON.stringify(clean[key])}); using default ${DEFAULT_CONFIG[key]}`);
+        delete clean[key];
+      }
     }
     config = { ...DEFAULT_CONFIG, ...clean };
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
