@@ -305,10 +305,10 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 | `defaultVolume`, `autoconnectThreshold`, `autoOffSilenceMinutes`, `autoOffNoiseFloorDb` | numbers or numeric strings | the number |
 | `defaultVolume` | any finite number | clamped to 0–100 |
 | `autoconnectThreshold` | `0` | `0.002` (what the old `\|\| 0.002` fallback gave); above 1 clamps to 1; negative falls back to the default |
-| `autoOffSilenceMinutes` | any number | rounded; above 240 clamped to 240; below 1 falls back to the default |
+| `autoOffSilenceMinutes` | any finite positive number (0.5 stays 30 s, 1.5 stays 1.5 min, 300 stays 300 min) | kept as stored, no rounding or capping; `0`, a negative or a non-numeric value gives the default 20, as `\|\| 20` did |
 | `autoOffNoiseFloorDb` | any finite number, including the old UI's −90…0 | kept as stored |
 | `autoOffNoiseFloorDb` / `autoOffSilenceThresholdDb` pair | a floor within 3 dB of, or above, the threshold | kept as stored (silence auto-off then never fires), with one warning to fix it the next time these are edited. The pair is checked with the file's own values merged over the defaults |
-| `displayName` | any string | truncated to 64 characters |
+| `displayName` | any string | truncated to 64 characters (code points, so an emoji is never split) |
 | `defaultInputId`, `defaultOutputIds` | any string / array of strings | kept (no length caps); non-string entries dropped |
 | `defaultOutputVolumes` | any | kept as stored (only `setConfig` sanitises it) |
 | `allowedHosts` | array of strings | each invalid entry is dropped with its own warning and the valid ones are kept (no 32-entry cap; `_` is allowed); a value that is not an array becomes `[]` |
