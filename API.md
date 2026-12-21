@@ -24,11 +24,12 @@ Sent once immediately after connection. Contains the full server state.
   "selectedOutputs": ["air:Kitchen", "air:Bedroom"],
   "volume": 50,
   "turntablePower": { "on": true, "reachable": true },
-  "canRebootHost": true
+  "canRebootHost": true,
+  "inputGainDb": 0
 }
 ```
 
-Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11).
+Each output's optional `volume` (v1.1) is present only on outputs that support per-output volume — see [Per-Output Volume](#per-output-volume-v11). `turntablePower` (v1.1) is present only when the server has a turntable smart plug configured — see [Turntable Power & Silence Auto-Off](#turntable-power--silence-auto-off-v11). `canRebootHost` (v1.1) is present (always `true`) only when the server can be rebooted from a client — see [`rebootHost`](#reboothost-v11). `inputGainDb` (v1.1) is present only when the server has software input gain — see [Input Gain & Level Meter](#input-gain--level-meter-v11).
 
 ### `inputs`
 
@@ -62,6 +63,22 @@ Sent when the active output selection changes.
 
 ```json
 { "ids": ["air:Kitchen", "air:Bedroom"] }
+```
+
+### `inputGain` (v1.1)
+
+Sent when the software input gain changes. `db` is 0–42, in 0.1 dB steps. See [Input Gain & Level Meter](#input-gain--level-meter-v11).
+
+```json
+{ "db": 12.5 }
+```
+
+### `inputLevel` (v1.1)
+
+Input level meter, in dBFS **after** gain. Sent at most ~5 times per second (one reading per ≥200 ms window), and only while at least one client is connected and audio is flowing. `peakDb` is the highest sample magnitude in the window, `rmsDb` the RMS over it; both are rounded to 0.1 dB and floored at `-90` (silence). `peakDb` of `0` means full scale (clipping).
+
+```json
+{ "peakDb": -14.3, "rmsDb": -22.1 }
 ```
 
 ### `volume`
@@ -115,7 +132,7 @@ Informational message from the server.
 Error message from the server.
 
 ```json
-{ "message": "Failed to connect to Bluetooth: Connection timeout" }
+{ "message": "Failed to switch input: Device or resource busy" }
 ```
 
 ## Client to Server Events
@@ -132,7 +149,6 @@ Select an input device.
 
 Special values:
 - `"void"` - No input (silence)
-- `"bluealsa:SRV=org.bluealsa,DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp"` - Bluetooth device
 
 ### `setOutput`
 
@@ -146,6 +162,14 @@ Output ID prefixes:
 - `plughw:` - Local ALSA PCM device
 - `air:` - Single AirPlay device
 - `airpair:` - Stereo-paired AirPlay devices
+
+### `setInputGain` (v1.1)
+
+Set the software input gain. Requires session ownership. `db` must be a finite number (otherwise ignored); the server clamps it to 0–42 and rounds to 0.1 dB, persists it as `inputGainDb` in config, and broadcasts `inputGain` with the applied value. See [Input Gain & Level Meter](#input-gain--level-meter-v11).
+
+```json
+{ "db": 12.5 }
+```
 
 ### `setVolume`
 
@@ -222,6 +246,8 @@ Update instance configuration. Partial updates allowed — only fields present a
 }
 ```
 
+`allowedHosts` (v1.1) is an array of extra host names the server accepts in the `Host` header, for people who reach the box by a custom DNS name. It is validated: anything other than an array of strings is ignored; entries are trimmed and lowercased. See [Request origin checks](#request-origin-checks-v11).
+
 The `autoOff*` fields (v1.1) configure silence auto-off for the turntable plug. To calibrate: watch `rmsLevel` (20·log10(level) = dBFS) with the turntable off to find the line's noise floor, and again with a record spinning in the runout groove to find the surface-noise level. Set `autoOffNoiseFloorDb` a few dB above the former and `autoOffSilenceThresholdDb` ~5 dB above the latter — runout noise must land *between* the two or auto-off will never fire (music is far louder, typically −30 dBFS and up, so the threshold has plenty of headroom). The plug itself (`turntablePlugEnabled`, `turntablePlugPairingCode`) can only be configured in `babelpod.config.json` on the server, since commissioning is a one-time operator step that requires a server restart.
 
 ### `setAutoconnect`
@@ -255,6 +281,15 @@ BabelPod stores instance configuration in `babelpod.config.json` alongside the s
 `airplay2Enabled` (default `true`, **file-only** — not settable via `setConfig` and not surfaced in any client) selects the AirPlay 2 path (HAP transient pairing + `SETUP` plist) for receivers whose mDNS `features` advertise transient pairing (bit 48: HomePods, Apple TVs). Everything else keeps the legacy RAOP path. HomePod software / tvOS 27 accept a RAOP session (every RTSP request `200 OK`) but never render its audio, so this is required for those receivers; set it to `false` in `babelpod.config.json` only to force RAOP everywhere while debugging.
 
 `defaultOutputVolumes` (v1.1) is a per-speaker default volume map (`{ outputId: 0–100 }`). When autoconnect brings up the default outputs, each speaker comes up at its own level here, falling back to `defaultVolume` for any default speaker without an entry — so the default setup keeps its balance instead of all speakers starting at one number. AirPlay outputs only; the server clamps/rounds values and drops malformed entries on save. Settable via `setConfig` (the web UI Settings shows a slider per default speaker).
+
+## Request origin checks (v1.1)
+
+Every HTTP request and Socket.IO handshake (polling and websocket) is checked, and refused with `403` (Socket.IO: `connect_error`) when:
+
+- the `Host` header is not an IPv4/IPv6 literal, `localhost`, any name ending in `.local` (case-insensitive, with or without port), the box's bare `<hostname>`, or an entry in config `allowedHosts` (default `[]`). A DNS-rebinding attacker's Host is their own domain, never `.local`, so this stops DNS rebinding. The `403` body is a plain-text message listing the accepted kinds of Host; it never echoes the request's Host.
+- an `Origin` header is present and is not `http(s)://` plus the same host and port as `Host` (including `null`). This stops cross-site WebSocket hijacking.
+
+A missing `Origin` is allowed (native apps don't send one). Behind a reverse proxy, pass the original `Host` through (or add the proxy's name to `allowedHosts`): `Origin` is compared to the `Host` the server sees. While the future provisioning setup mode (captive portal, see `docs/firmware-image.md`) is active, the `Host` check is skipped because the portal answers every name; the `Origin` check still applies. The same-origin web UI and the iOS app are unaffected. Denials are logged at warn level, at most once a minute per reason.
 
 ## Autoconnect
 
@@ -357,3 +392,13 @@ The server broadcasts state changes to all connected clients, including the clie
 2. When a server event arrives, compare against `lastEmitted`.
 3. If they match, skip updating the UI (it already reflects the user's action).
 4. Reset `lastEmitted` on reconnection and ownership changes.
+
+## Input Gain & Level Meter (v1.1)
+
+A software preamp on the capture stream, for sources that are too quiet (a line-level source measures about −55 dBFS and needs ~42 dB), plus a level meter to set it by.
+
+- **Capability by presence.** Servers with the feature include a numeric `inputGainDb` in `state` (and in `config`). Clients show the gain slider and meter only when it is present.
+- **Range and default.** 0 to +42 dB, default 0 dB (unity: audio passes through untouched). Samples are multiplied and hard-clipped at the 16-bit rails, so too much gain distorts; the meter reads `0` dBFS at clipping.
+- **Events.** `setInputGain {db}` (client→server, owner-only, non-numbers ignored, clamped to 0–42, rounded to 0.1 dB) → `inputGain {db}` broadcast to all clients, including the sender (use echo detection, like `volume`). `inputLevel {peakDb, rmsDb}` (server→client) is the meter, see above. Clients should treat a missing `inputLevel` stream as "no audio" and let the meter fall to empty.
+- **Persistence.** `inputGainDb` is saved to `babelpod.config.json` (it is a setting, not a live level) and applies at server start. It is also visible in the `config` event. It is not an accepted field of `setConfig`; use `setInputGain`.
+- **Where gain is applied.** After the RMS monitor, before the output fan-out, so every output (AirPlay and local) hears the boosted audio. `rmsLevel`, autoconnect, and silence auto-off still measure the **raw, pre-gain** signal, so their dBFS thresholds are unaffected by the gain setting. `inputLevel` is post-gain by design: it shows what the outputs receive.

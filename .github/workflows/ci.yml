@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
 
 jobs:
@@ -15,7 +16,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - run: npm install
+      - run: npm ci
+      - name: package-lock.json matches package.json
+        # npm ci ignores lock entries package.json no longer uses, so a
+        # dependency removed from package.json can linger in the lock.
+        # Only on Node 20: npm 10 wrote the lock, and npm 11 may format it
+        # differently.
+        if: matrix.node-version == 20
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          git diff --exit-code package-lock.json
       - name: airtunes2 native addon is installed
         # npm 11 can skip dependency install scripts, and airtunes2's install
         # script exits 0 even when it fails, so check the addon loads.
