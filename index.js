@@ -23,6 +23,7 @@ const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
+const { migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 
@@ -46,6 +47,8 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // BABELPOD_DATA_DIR holds the config file and Matter credentials (default: the app directory)
 const DATA_DIR = process.env.BABELPOD_DATA_DIR ? path.resolve(process.env.BABELPOD_DATA_DIR) : __dirname;
 fs.mkdirSync(DATA_DIR, { recursive: true });
+migrateLegacyData(__dirname, DATA_DIR, log);
+removeStaleTemporaryFiles(DATA_DIR, log);
 const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
@@ -107,14 +110,19 @@ function saveConfig(partial) {
   for (const key of Object.keys(DEFAULT_CONFIG)) {
     if (key in partial) clean[key] = partial[key];
   }
-  config = { ...config, ...clean };
+  const updatedConfig = { ...config, ...clean };
+  let saved = false;
   try {
-    writeFileAtomically(CONFIG_PATH, JSON.stringify(config, null, 2));
+    writeFileAtomically(CONFIG_PATH, JSON.stringify(updatedConfig, null, 2));
+    // Only adopt the new values once they are on disk
+    config = updatedConfig;
+    saved = true;
     console.log("Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
   io.emit('config', publicConfig());
+  return saved;
 }
 
 // Config as broadcast to clients — omits the Matter pairing code, which is a
@@ -1428,7 +1436,10 @@ io.on('connection', socket => {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
     }
 
-    saveConfig(filtered);
+    if (!saveConfig(filtered)) {
+      io.emit('serverError', { message: 'Failed to save settings' });
+      return;
+    }
     updateAutoOffArming();
 
     if (config.displayName !== oldDisplayName) {
