@@ -337,7 +337,7 @@ A non-owner's `setConfig` is ignored entirely: no rejection `serverError`, no `c
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
-`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version (turning it on will pair the client doing it first, so nobody locks themselves out). Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
+`authMode` (v1.1) is also not accepted by `setConfig` yet: it is set in `babelpod.config.json`, and a client setting arrives in a later version. Then a client first pairs (`POST /api/pair`, also in a later version), and only a paired client that is the session owner can turn auth on. A tokenless connection can never turn it on. Its rule text, for when it is, is `Auth mode must be off or required`. See [Authentication](#authentication-v11).
 
 ### `setAutoconnect`
 

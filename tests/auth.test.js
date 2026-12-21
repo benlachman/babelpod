@@ -194,6 +194,74 @@ describe('authMode required', () => {
   });
 });
 
+// Only the setConfig allowlist keeps authMode out today; these must fail if it
+// is ever added there without the pairing and token-holder checks.
+describe('setConfig cannot change authMode', () => {
+  function connectAsOwner(port, options = {}) {
+    return new Promise((resolve, reject) => {
+      const socket = ioClient(`http://localhost:${port}`, { forceNew: true, transports: ['websocket'], reconnection: false, ...options });
+      socket.on('connect_error', reject);
+      socket.once('state', () => {
+        socket.once('session', () => resolve(socket));
+        socket.emit('takeover');
+        setTimeout(() => resolve(socket), 300); // already the owner: no session event
+      });
+    });
+  }
+
+  function sendConfig(socket, settings) {
+    return new Promise((resolve) => {
+      socket.once('config', resolve);
+      socket.emit('setConfig', settings);
+    });
+  }
+
+  const storedAuthMode = (dataDirectory) => {
+    const configPath = path.join(dataDirectory, 'babelpod.config.json');
+    return fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')).authMode : undefined;
+  };
+
+  test('in off mode the owner cannot turn auth on', async () => {
+    const dataDirectory = makeDataDirectory();
+    const server = await startServer(dataDirectory);
+    try {
+      const owner = await connectAsOwner(server.port);
+      expect((await sendConfig(owner, { authMode: 'required' })).authMode).toBe('off');
+      const saved = await sendConfig(owner, { authMode: 'required', displayName: 'Saved name' });
+      owner.disconnect();
+      expect(saved.displayName).toBe('Saved name');
+      expect(saved.authMode).toBe('off');
+      expect([undefined, 'off']).toContain(storedAuthMode(dataDirectory));
+      const { state, error } = await attemptConnection(server.port);
+      expect(error).toBeUndefined();
+      expect(state.config.authMode).toBe('off');
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('in required mode a token-holding owner cannot turn auth off', async () => {
+    const dataDirectory = makeDataDirectory({ authMode: 'required' });
+    const { token } = createClientTokenStore({ directory: dataDirectory, logger: silentLogger }).createClient('Owner');
+    const server = await startServer(dataDirectory);
+    try {
+      const owner = await connectAsOwner(server.port, { auth: { token } });
+      expect((await sendConfig(owner, { authMode: 'off' })).authMode).toBe('required');
+      const saved = await sendConfig(owner, { authMode: 'off', displayName: 'Saved name' });
+      expect(saved.displayName).toBe('Saved name');
+      expect(saved.authMode).toBe('required');
+      owner.disconnect();
+      expect(storedAuthMode(dataDirectory)).toBe('required');
+      const { error } = await attemptConnection(server.port);
+      expect(error.message).toBe('unauthorized');
+      const { state } = await attemptConnection(server.port, { auth: { token } });
+      expect(state.config.authMode).toBe('required');
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
 describe('authMode in the config file', () => {
   test('an invalid value fails closed: required, with one warning naming it', async () => {
     const server = await startServer(makeDataDirectory({ authMode: 'Off' }));
