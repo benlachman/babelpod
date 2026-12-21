@@ -118,15 +118,6 @@ echo "Largest packages (KiB installed, from the image's dpkg status):"
 dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
 echo '```'
 
-echo TEMPDIAG-BEGIN
-for package in perl libperl5.40 perl-modules-5.40 binutils binutils-aarch64-linux-gnu python3 sudo wget nano; do
-  echo "== $package"; chroot "$mount_point" apt-cache rdepends --installed --recurse --no-suggests --no-enhances --no-conflicts --no-breaks --no-replaces "$package" 2>&1 | grep -v '^ ' | tr '\n' ' '; echo
-  chroot "$mount_point" apt-cache show "$package" 2>/dev/null | grep -m1 '^Priority'
-done
-chroot "$mount_point" apt-mark showmanual | tr '\n' ' '; echo
-chroot "$mount_point" apt-get -s -o APT::AutoRemove::RecommendsImportant=false -o APT::AutoRemove::SuggestsImportant=false autoremove 2>&1 | grep -A20 REMOVED
-dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Package}\t${Priority}\t${Recommends}\n' | grep -E 'perl|binutils' | head -20
-echo TEMPDIAG-END
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
 check "node is 24.x" bash -c "chroot '$mount_point' /usr/local/bin/node --version | grep -q '^v24\.'"
