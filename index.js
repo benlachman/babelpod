@@ -22,7 +22,7 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
@@ -105,6 +105,23 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
+
+// Never run on defaults over a config file we could not read or set aside:
+// the next save would replace it.
+function exitBecauseConfigIsUnusable(message) {
+  console.error(`Fatal: ${message}`);
+  process.exit(1);
+}
+
+function quarantineCorruptConfig() {
+  const corruptPath = `${CONFIG_PATH}.corrupt`;
+  try {
+    fs.renameSync(CONFIG_PATH, corruptPath);
+    console.error(`Corrupt config file moved to ${corruptPath}`);
+  } catch (error) {
+    exitBecauseConfigIsUnusable(`corrupt config file ${CONFIG_PATH} could not be moved to ${corruptPath}: ${error.message}`);
+  }
+}
 
 // Never run on defaults over a config file we could not read or set aside:
 // the next save would replace it.
@@ -234,6 +251,13 @@ if (!configHadDisplayName) {
 const airtunes = new AirTunes();
 let activeLocalOutputs = [];
 let activeAirPlayDevices = []; // Track active AirPlay devices for volume control
+// Apply better addresses that were held back while a receiver was streaming
+function settlePendingAirplayHosts() {
+  const settled = settleAirplayHosts(availableAirplayOutputs, activeAirPlayDevices);
+  if (settled === availableAirplayOutputs) return;
+  availableAirplayOutputs = settled;
+  updateAllOutputs();
+}
 airtunes.on('device', (deviceKey, status) => {
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
@@ -241,6 +265,7 @@ airtunes.on('device', (deviceKey, status) => {
   setImmediate(() => {
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
+    settlePendingAirplayHosts();
     const name = outputNameForDevice(unifiedOutputs, deviceKey);
     log.warn(`AirPlay receiver dropped: ${name} (${deviceKey})`);
     io.emit('serverError', { message: `${name} disconnected. Deselect and reselect it to reconnect.` });
@@ -1019,28 +1044,18 @@ setInterval(() => {
 function upsertAirplayDevice(data, eventName) {
   airplayChurnCount++;
   try {
-    const service = parseAirplayService(data);
-    if (!service) return;
-    const existing = availableAirplayOutputs.find(o => o.host === service.host && o.port === service.port);
-    if (!existing) {
-      availableAirplayOutputs.push(service);
+    const { devices, change, service, previousHost, gainedStereo } =
+      applyAirplayAnnouncement(availableAirplayOutputs, data, activeAirPlayDevices);
+    availableAirplayOutputs = devices;
+    if (change === 'added') {
       console.log(`AirPlay device discovered: ${service.name} at ${service.host}:${service.port}`);
-      updateAllOutputs();
-      return;
-    }
-    // Keep a known stereo pair name when a re-announcement omits TXT records
-    // (common while the network is still warming up after cold boot)
-    const stereo = service.stereo ?? existing.stereo;
-    if (service.txt.length) existing.txt = service.txt;
-    if (existing.name !== service.name || existing.stereo !== stereo) {
-      if (stereo && !existing.stereo) {
-        log.info(`AirPlay device ${service.name} gained stereo pair name: ${stereo}`);
-      }
-      existing.name = service.name;
-      existing.stereo = stereo;
+    } else if (change === 'moved') {
+      console.log(`AirPlay device ${service.name} moved from ${previousHost} to ${service.host}`);
+    } else if (change === 'updated') {
+      if (gainedStereo) log.info(`AirPlay device ${service.name} gained stereo pair name: ${service.stereo}`);
       console.log(`AirPlay device updated: ${service.name} at ${service.host}:${service.port}`);
-      updateAllOutputs();
     }
+    if (change === 'added' || change === 'moved' || change === 'updated') updateAllOutputs();
   } catch (e) {
     console.error(`Error processing mDNS ${eventName}:`, e);
   }
@@ -1053,14 +1068,10 @@ browser.on('serviceDown', data => {
   airplayChurnCount++;
   try {
     if (browserRestarting) return;
-    const service = parseAirplayService(data);
-    if (!service) return;
-    const { name, host, port } = service;
-    const beforeCount = availableAirplayOutputs.length;
-    availableAirplayOutputs = availableAirplayOutputs.filter(
-      o => !(o.host === host && o.port === port)
-    );
-    if (availableAirplayOutputs.length < beforeCount) {
+    const { devices, removed } = applyAirplayGoodbye(availableAirplayOutputs, data);
+    availableAirplayOutputs = devices;
+    if (removed) {
+      const { name, host, port } = removed;
       console.log(`AirPlay device removed: ${name} at ${host}:${port}`);
 
       // Stop streaming to the removed device
@@ -1199,6 +1210,7 @@ function syncOutputs(newSelected) {
                   airtunes.stop(deviceKey);
                   // Remove from active AirPlay devices
                   activeAirPlayDevices = activeAirPlayDevices.filter(k => k !== deviceKey);
+                  settlePendingAirplayHosts();
                 } catch (e) {
                   console.error(`Error stopping AirPlay device ${d.host}:${d.port}:`, e);
                 }
