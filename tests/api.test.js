@@ -9,14 +9,15 @@ const fs = require('fs');
 const os = require('os');
 
 const TEST_PORT = 3999;
+const DATA_DIRECTORY = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-api-data-'));
 // rebootHost runs this instead of rebooting the machine running the tests
 const REBOOT_MARKER = path.join(os.tmpdir(), `babelpod-reboot-marker-${process.pid}`);
 let serverProcess;
 let client;
 
-function connectClient(opts = {}) {
+function connectClient(opts = {}, port = TEST_PORT) {
   return new Promise((resolve) => {
-    const c = ioClient(`http://localhost:${TEST_PORT}`, {
+    const c = ioClient(`http://localhost:${port}`, {
       forceNew: true,
       transports: ['websocket'],
       ...opts
@@ -58,7 +59,7 @@ function sleep(ms) {
 
 beforeAll((done) => {
   serverProcess = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-    env: { ...process.env, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
+    env: { ...process.env, BABEL_PORT: String(TEST_PORT), DISABLE_PCM: '1', BABELPOD_DATA_DIR: DATA_DIRECTORY, BABEL_REBOOT_COMMAND: `touch '${REBOOT_MARKER}'` },
     stdio: ['pipe', 'pipe', 'pipe']
   });
 
@@ -74,6 +75,7 @@ beforeAll((done) => {
 
 afterAll((done) => {
   fs.rmSync(REBOOT_MARKER, { force: true });
+  fs.rmSync(DATA_DIRECTORY, { recursive: true, force: true });
   if (client) client.disconnect();
   if (serverProcess) {
     const killTimer = setTimeout(() => {
@@ -458,5 +460,103 @@ describe('Socket.IO API Contract', () => {
       while (!fs.existsSync(REBOOT_MARKER) && Date.now() < deadline) await sleep(100);
       expect(fs.existsSync(REBOOT_MARKER)).toBe(true);
     });
+  });
+});
+
+describe('BABELPOD_DATA_DIR', () => {
+  const temporaryRoots = [];
+  afterAll(() => { temporaryRoots.forEach((root) => fs.rmSync(root, { recursive: true, force: true })); });
+
+  function makeRoot() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-data-'));
+    temporaryRoots.push(root);
+    return root;
+  }
+
+  // Start a server on the data directory, wait until it listens, and return its output.
+  function startServer(dataDirectory, port) {
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
+      env: { ...process.env, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const output = { stdout: '', stderr: '' };
+    child.stderr.on('data', (data) => { output.stderr += data.toString(); });
+    const ready = new Promise((resolve) => {
+      child.stdout.on('data', (data) => {
+        output.stdout += data.toString();
+        if (output.stdout.includes('Babelpod listening')) resolve();
+      });
+    });
+    const stop = () => new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    return { ready, stop, output };
+  }
+
+  test('creates a missing directory and starts with defaults when the config file is corrupt', async () => {
+    const dataDirectory = path.join(makeRoot(), 'nested', 'deeper');
+    expect(fs.existsSync(dataDirectory)).toBe(false);
+    // Corrupt config can only exist once the directory does, so check creation first
+    const first = startServer(dataDirectory, TEST_PORT + 1);
+    await first.ready;
+    expect(fs.statSync(dataDirectory).isDirectory()).toBe(true);
+    await first.stop();
+
+    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), '');
+    const second = startServer(dataDirectory, TEST_PORT + 1);
+    await second.ready;
+    await second.stop();
+    expect(second.output.stderr).toContain('Error reading config file, using defaults');
+  }, 30000);
+
+  test('removes stale temporary files left by an interrupted write', async () => {
+    const dataDirectory = makeRoot();
+    const staleFile = path.join(dataDirectory, '.babelpod.config.json.123.tmp');
+    fs.writeFileSync(staleFile, '{"partial');
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    await server.stop();
+    expect(fs.existsSync(staleFile)).toBe(false);
+  }, 20000);
+
+  test('does not update the in-memory config when the save fails', async () => {
+    const dataDirectory = makeRoot();
+    // A directory in place of the config file makes the atomic rename fail
+    fs.mkdirSync(path.join(dataDirectory, 'babelpod.config.json'));
+    const server = startServer(dataDirectory, TEST_PORT + 1);
+    await server.ready;
+    const socket = await connectClient({}, TEST_PORT + 1);
+    await becomeOwner(socket);
+    const originalVolume = socket._bufferedState.config.defaultVolume;
+    const errorPromise = waitForEvent(socket, 'serverError');
+    socket.emit('setConfig', { defaultVolume: originalVolume === 77 ? 12 : 77 });
+    expect((await errorPromise).message).toContain('Failed to save settings');
+    const second = await connectClient({}, TEST_PORT + 1);
+    const reconnected = await waitForEvent(second, 'state');
+    expect(reconnected.config.defaultVolume).toBe(originalVolume);
+    second.disconnect();
+    socket.disconnect();
+    await server.stop();
+  }, 20000);
+
+  test('copies legacy config and Matter storage once, leaving the originals', () => {
+    const { migrateLegacyData } = require('../lib/dataDirectory');
+    const legacyDirectory = makeRoot();
+    const dataDirectory = makeRoot();
+    fs.writeFileSync(path.join(legacyDirectory, 'babelpod.config.json'), '{"displayName":"Old"}');
+    fs.mkdirSync(path.join(legacyDirectory, '.matter-storage'));
+    fs.writeFileSync(path.join(legacyDirectory, '.matter-storage', 'fabric'), 'secret');
+    const quietLog = { info: () => {} };
+
+    expect(migrateLegacyData(legacyDirectory, dataDirectory, quietLog)).toEqual(['babelpod.config.json', '.matter-storage']);
+    expect(fs.readFileSync(path.join(dataDirectory, 'babelpod.config.json'), 'utf8')).toBe('{"displayName":"Old"}');
+    expect(fs.readFileSync(path.join(dataDirectory, '.matter-storage', 'fabric'), 'utf8')).toBe('secret');
+    expect(fs.existsSync(path.join(legacyDirectory, 'babelpod.config.json'))).toBe(true);
+    expect(fs.existsSync(path.join(legacyDirectory, '.matter-storage', 'fabric'))).toBe(true);
+
+    // A second run never overwrites what is already in the data directory
+    fs.writeFileSync(path.join(dataDirectory, 'babelpod.config.json'), '{"displayName":"New"}');
+    expect(migrateLegacyData(legacyDirectory, dataDirectory, quietLog)).toEqual([]);
+    expect(fs.readFileSync(path.join(dataDirectory, 'babelpod.config.json'), 'utf8')).toBe('{"displayName":"New"}');
+    // Same directory: nothing to do
+    expect(migrateLegacyData(legacyDirectory, legacyDirectory, quietLog)).toEqual([]);
   });
 });
