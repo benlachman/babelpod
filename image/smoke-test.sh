@@ -132,6 +132,10 @@ check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."
 check "no man-db" test ! -e "$mount_point/usr/bin/man"
 check "/data exists" test -d "$mount_point/data"
+check "/opt/babelpod and index.js are owned by root:root" bash -c "[ \"\$(stat -c %U:%G '$mount_point/opt/babelpod' '$mount_point/opt/babelpod/index.js' | sort -u)\" = root:root ]"
+check "nothing under /opt/babelpod is owned by the babelpod user" bash -c "[ -z \"\$(find '$mount_point/opt/babelpod' -xdev -user babelpod -print -quit)\" ]"
+check "nothing under /opt/babelpod is group- or world-writable" bash -c "[ -z \"\$(find '$mount_point/opt/babelpod' -xdev ! -type l -perm /022 -print -quit)\" ]"
+check "babelpod.service is sandboxed" bash -c "grep -q '^NoNewPrivileges=yes' '$mount_point/etc/systemd/system/babelpod.service' && grep -q '^ProtectSystem=strict' '$mount_point/etc/systemd/system/babelpod.service' && grep -q '^ReadWritePaths=/data$' '$mount_point/etc/systemd/system/babelpod.service'"
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
 check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"
 

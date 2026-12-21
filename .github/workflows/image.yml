@@ -15,6 +15,22 @@ permissions:
   contents: read
 
 jobs:
+  unit-security:
+    # Needs no image: scores the hardened unit offline. Fails above the target.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Exposure score (target: 4.0 or lower)
+        run: |
+          unit=image/layer/airspin.d/customize.overlay/etc/systemd/system/babelpod.service
+          systemd-analyze --version | head -1
+          systemd-analyze verify --man=no "$unit" || true
+          echo "### Home Pi unit (babelpod.service), for comparison" | tee -a "$GITHUB_STEP_SUMMARY"
+          systemd-analyze security --offline=true --no-pager babelpod.service | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "### Image unit" | tee -a "$GITHUB_STEP_SUMMARY"
+          systemd-analyze security --offline=true --no-pager --threshold=40 "$unit" | tee -a "$GITHUB_STEP_SUMMARY"
+
   build:
     # Native arm64: the image's own binaries run during the build, no emulation
     runs-on: ubuntu-24.04-arm
