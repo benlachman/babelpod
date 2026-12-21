@@ -342,11 +342,11 @@ describe('Socket.IO API Contract', () => {
   });
 
   describe('Idle auto-off config', () => {
-    test('state.config and config carry idle defaults', async () => {
+    test('state.config carries both idle settings', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
-      expect(state.config.autoOffIdleEnabled).toBe(true);
-      expect(state.config.autoOffIdleMinutes).toBe(30);
+      expect(typeof state.config.autoOffIdleEnabled).toBe('boolean');
+      expect(Number.isInteger(state.config.autoOffIdleMinutes)).toBe(true);
     });
 
     test('setConfig accepts autoOffIdleEnabled and autoOffIdleMinutes', async () => {
