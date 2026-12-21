@@ -1344,20 +1344,35 @@
           showPairingMessage("Could not reach the AirSpin. Try again.");
           return;
         }
-        const errorText = (await response.json().catch(() => ({}))).error;
+        const bodyText = await response.text().catch(() => "");
+        let errorText = null; // the "error" string of a JSON body from /api/pair
+        try {
+          const body = JSON.parse(bodyText);
+          if (body && typeof body.error === "string") errorText = body.error;
+        } catch (error) {
+          errorText = null;
+        }
         if (!pairingActive) return;
-        if (response.status === 403) {
+        if (response.status === 403 && errorText !== null) {
+          // The closed-window answer: keep asking until the button is pressed
           retryPairingAfter(pairingRetryMilliseconds, "Press the button on your AirSpin");
+        } else if (response.status === 403) {
+          // Not from /api/pair: the plain-text Host/Origin refusal, which polling cannot fix
+          stopPairing("Try Again");
+          const plainText = bodyText.trim();
+          showPairingMessage(plainText && plainText.length <= 200 && !plainText.startsWith("<")
+            ? plainText : "This address is not allowed to pair.");
         } else if (response.status === 429) {
-          const retryAfterSeconds = Number(response.headers.get("Retry-After")) || 60;
-          const rateLimitMessage = typeof errorText === "string" ? errorText : "Too many pairing requests. Wait a minute, then try again.";
-          retryPairingAfter(retryAfterSeconds * 1000, rateLimitMessage, rateLimitMessage);
+          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
+          const waitSeconds = Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 1 ? retryAfterSeconds : 60;
+          const rateLimitMessage = errorText ?? "Too many pairing requests. Wait a minute, then try again.";
+          retryPairingAfter(waitSeconds * 1000, rateLimitMessage, rateLimitMessage);
         } else if (response.status === 409) {
           stopPairing("Try Again");
           showPairingMessage("Too many paired clients. Remove one from another paired device first.");
         } else {
           stopPairing("Try Again");
-          showPairingMessage(typeof errorText === "string" ? errorText : "Pairing failed.");
+          showPairingMessage(errorText ?? "Pairing failed.");
         }
       }
 

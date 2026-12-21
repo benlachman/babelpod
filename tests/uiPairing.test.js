@@ -46,13 +46,18 @@ function fire(event, data) {
   (handlers[event] || []).forEach((cb) => cb(data));
 }
 
+// body: an object is sent as JSON; a string is sent as is (plain text)
 function pairingResponse(status, body = {}, headers = {}) {
+  const bodyText = typeof body === 'string' ? body : JSON.stringify(body);
   return {
     status,
     headers: { get: (name) => headers[name] ?? null },
-    json: async () => body,
+    text: async () => bodyText,
+    json: async () => JSON.parse(bodyText),
   };
 }
+
+const closedWindow = { error: 'Pairing is closed. Press the button on your AirSpin, then try again.' };
 
 const byId = (id) => document.getElementById(id);
 const pairingFetchCalls = () => window.fetch.mock.calls.filter(([url]) => url === '/api/pair');
@@ -102,6 +107,7 @@ describe('Web UI — pairing screen', () => {
     byId('pairingLabel').value = 'Kitchen laptop';
     const response = pairingResponse(200);
     response.json = jest.fn(async () => ({ token: 'secret' }));
+    response.text = jest.fn(async () => '{"token":"secret"}');
     window.fetch.mockResolvedValue(response);
     const connectsBefore = socket.connectCalls;
 
@@ -117,6 +123,7 @@ describe('Web UI — pairing screen', () => {
     expect(socket.connectCalls).toBe(connectsBefore + 1);
     expect(byId('pairingOverlay').style.display).toBe('none');
     expect(response.json).not.toHaveBeenCalled();
+    expect(response.text).not.toHaveBeenCalled();
     expect(window.localStorage.length).toBe(0);
   });
 
@@ -124,7 +131,7 @@ describe('Web UI — pairing screen', () => {
     jest.useFakeTimers();
     loadUi();
     fire('connect_error', { message: 'unauthorized' });
-    window.fetch.mockResolvedValue(pairingResponse(403, { error: 'Pairing is closed.' }));
+    window.fetch.mockResolvedValue(pairingResponse(403, closedWindow));
 
     byId('pairingButton').click();
     byId('pairingButton').click(); // a second click while pairing sends nothing more
@@ -163,7 +170,7 @@ describe('Web UI — pairing screen', () => {
     jest.useFakeTimers();
     loadUi();
     fire('connect_error', { message: 'unauthorized' });
-    window.fetch.mockResolvedValue(pairingResponse(403, {}));
+    window.fetch.mockResolvedValue(pairingResponse(403, closedWindow));
 
     byId('pairingButton').click();
     await jest.advanceTimersByTimeAsync(0);
@@ -193,12 +200,48 @@ describe('Web UI — pairing screen', () => {
     fire('connect_error', { message: 'unauthorized' });
     window.fetch
       .mockResolvedValueOnce(pairingResponse(429, { error: 'Too many pairing requests. Wait a minute, then try again.' }, { 'Retry-After': '7' }))
-      .mockResolvedValue(pairingResponse(403, {}));
+      .mockResolvedValue(pairingResponse(403, closedWindow));
 
     byId('pairingButton').click();
     await jest.advanceTimersByTimeAsync(0);
     expect(byId('pairingMessage').textContent).toBe('Too many pairing requests. Wait a minute, then try again.');
     await jest.advanceTimersByTimeAsync(6999);
+    expect(pairingFetchCalls()).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(pairingFetchCalls()).toHaveLength(2);
+  });
+
+  test('a plain-text 403 (Host/Origin refusal) stops polling and says so', async () => {
+    jest.useFakeTimers();
+    loadUi();
+    fire('connect_error', { message: 'unauthorized' });
+    window.fetch.mockResolvedValue(pairingResponse(403, 'Forbidden <host>'));
+
+    byId('pairingButton').click();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(byId('pairingMessage').textContent).toBe('Forbidden <host>');
+    expect(byId('pairingMessage').children).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(pairingFetchCalls()).toHaveLength(1);
+    expect(byId('pairingButton').disabled).toBe(false);
+
+    window.fetch.mockResolvedValue(pairingResponse(403, ''));
+    byId('pairingButton').click();
+    await jest.advanceTimersByTimeAsync(10000);
+    expect(pairingFetchCalls()).toHaveLength(2);
+    expect(byId('pairingMessage').textContent).toBe('This address is not allowed to pair.');
+  });
+
+  test('a negative Retry-After does not retry at once; it waits 60 s', async () => {
+    jest.useFakeTimers();
+    loadUi();
+    fire('connect_error', { message: 'unauthorized' });
+    window.fetch
+      .mockResolvedValueOnce(pairingResponse(429, { error: 'Too many pairing requests. Wait a minute, then try again.' }, { 'Retry-After': '-5' }))
+      .mockResolvedValue(pairingResponse(403, closedWindow));
+
+    byId('pairingButton').click();
+    await jest.advanceTimersByTimeAsync(59999);
     expect(pairingFetchCalls()).toHaveLength(1);
     await jest.advanceTimersByTimeAsync(1);
     expect(pairingFetchCalls()).toHaveLength(2);
