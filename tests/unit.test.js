@@ -278,6 +278,15 @@ describe('BabelPod Utility Functions', () => {
       expect(service.stereo).toBe('Bedroom Stereo Pair');
     });
 
+    test('should prefer a normal IPv4 address over link-local and IPv6 ones', () => {
+      const parse = addresses => parseAirplayService({ fullname: 'Poo Pod._airplay._tcp.local', addresses, port: 7000 }).host;
+      expect(parse(['fe80::14a7:62de:10a4:2ad3', 'fd22:74b6:8b0a:1::1', '192.168.4.31'])).toBe('192.168.4.31');
+      expect(parse(['169.254.28.204', 'fd22:74b6:8b0a:1::1', '192.168.4.44'])).toBe('192.168.4.44');
+      expect(parse(['fe80::1', 'fd22:74b6:8b0a:1::1'])).toBe('fd22:74b6:8b0a:1::1');
+      expect(parse(['fe80::1', '169.254.1.2'])).toBe('169.254.1.2');
+      expect(parse(['fe80::1'])).toBe('fe80::1');
+    });
+
     test('should return null for records without a fullname or addresses', () => {
       expect(parseAirplayService({ addresses: ['192.168.1.1'], port: 7000 })).toBeNull();
       expect(parseAirplayService({ fullname: 'X._airplay._tcp.local', addresses: [], port: 7000 })).toBeNull();

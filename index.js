@@ -20,7 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
-const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { parsePcmDevices, parseAirplayService, addressRank, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
@@ -935,7 +935,19 @@ function upsertAirplayDevice(data, eventName) {
   try {
     const service = parseAirplayService(data);
     if (!service) return;
-    const existing = availableAirplayOutputs.find(o => o.host === service.host && o.port === service.port);
+    let existing = availableAirplayOutputs.find(o => o.host === service.host && o.port === service.port);
+    if (!existing) {
+      // A receiver first seen on a worse address (link-local after a cold
+      // boot) moves to the better one, unless audio is streaming to it now
+      const sameReceiver = availableAirplayOutputs.find(o => o.name === service.name && o.port === service.port);
+      if (sameReceiver && addressRank(service.host) < addressRank(sameReceiver.host)
+          && !activeAirPlayDevices.includes(`${sameReceiver.host}:${sameReceiver.port}`)) {
+        console.log(`AirPlay device ${service.name} moved from ${sameReceiver.host} to ${service.host}`);
+        sameReceiver.host = service.host;
+        updateAllOutputs();
+      }
+      existing = sameReceiver;
+    }
     if (!existing) {
       availableAirplayOutputs.push(service);
       console.log(`AirPlay device discovered: ${service.name} at ${service.host}:${service.port}`);
