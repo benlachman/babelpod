@@ -12,6 +12,7 @@ loop_device=
 failures=0
 
 cleanup() {
+  umount "$boot_mount_point" 2>/dev/null || true
   umount "$mount_point" 2>/dev/null || true
   [ -n "$loop_device" ] && losetup --detach "$loop_device"
   rm -r "$scratch_directory"
@@ -41,6 +42,9 @@ loop_device=$(losetup --partscan --find --show "$raw_image")
 partprobe "$loop_device" 2>/dev/null || true
 mkdir "$mount_point"
 mount -o ro "${loop_device}p2" "$mount_point"
+boot_mount_point=$scratch_directory/boot
+mkdir "$boot_mount_point"
+mount -o ro "${loop_device}p1" "$boot_mount_point"
 echo "Root filesystem usage:"
 df -h "$mount_point" | tail -1
 du -sh "$mount_point" 2>/dev/null
@@ -87,6 +91,19 @@ done
 check "an all-zero serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 0000000000000000"
 check "a short serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 1234"
 check "seed-config runs as the service user" bash -c "grep -q '^ExecStartPre=/usr/local/sbin/airspin-seed-config' '$mount_point/etc/systemd/system/babelpod.service'"
+
+# Wi-Fi regulatory country: US in the modprobe option and on the kernel command line
+check "cfg80211 regulatory domain is US" grep -q 'ieee80211_regdom=US' "$mount_point/etc/modprobe.d/cfg80211_regdomain.conf"
+check "kernel command line sets cfg80211.ieee80211_regdom=US" grep -q 'cfg80211.ieee80211_regdom=US' "$boot_mount_point/cmdline.txt"
+check "no saved rfkill block" bash -c "! grep -rqs '^1' '$mount_point/var/lib/systemd/rfkill'"
+
+# Nobody can log in on the console or the default account
+check "pi account password is locked" bash -c "awk -F: '\$1==\"pi\" {print \$2}' '$mount_point/etc/shadow' | grep -q '^[!*]'"
+check "pi account has no login shell" grep -q '^pi:.*:/usr/sbin/nologin$' "$mount_point/etc/passwd"
+check "pi is not in sudo" bash -c "! grep -q '^sudo:.*[:,]pi\(,\|\$\)' '$mount_point/etc/group'"
+check "no console autologin configured" bash -c "! grep -rqsi autologin '$mount_point/etc/systemd' '$mount_point/etc/default' '$mount_point/usr/lib/systemd/system'"
+check "serial-getty@ is masked" bash -c "[ \"\$(readlink '$mount_point/etc/systemd/system/serial-getty@.service')\" = /dev/null ]"
+check "kernel command line has no serial console" bash -c "! grep -Eq 'console=(serial|ttyAMA|ttyS)' '$boot_mount_point/cmdline.txt'"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
