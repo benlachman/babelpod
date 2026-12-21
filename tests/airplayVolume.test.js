@@ -1,4 +1,4 @@
-const { createAirplayVolumeSender } = require('../lib/airplayVolume');
+const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('../lib/airplayVolume');
 
 // A manual clock, so the retries run when the test says.
 function createHarness({ acknowledges = () => true, maximumAttempts = 5 } = {}) {
@@ -88,6 +88,38 @@ describe('createAirplayVolumeSender (#58)', () => {
     expect(sent).toEqual([['a:7000', 60], ['a:7000', 70]]);
   });
 
+  test('reports a level that was never accepted, once, after the last attempt', () => {
+    const givenUp = [];
+    const timers = [];
+    const sender = createAirplayVolumeSender({
+      sendVolume: () => {},
+      schedule: (callback) => { timers.push(callback); return timers.length; },
+      cancel: () => {},
+      maximumAttempts: 3,
+      onGiveUp: (deviceKey, value) => givenUp.push([deviceKey, value]),
+    });
+    sender.markReady('a:7000', 40);
+    while (timers.length) timers.shift()();
+    expect(givenUp).toEqual([['a:7000', 40]]);
+  });
+
+  test('does not report a level that was accepted, or a device that was forgotten', () => {
+    const givenUp = [];
+    const timers = [];
+    const sender = createAirplayVolumeSender({
+      sendVolume: (deviceKey, value, acknowledge) => { if (deviceKey === 'ok:7000') acknowledge(); },
+      schedule: (callback) => { timers.push(callback); return timers.length; },
+      cancel: () => {},
+      maximumAttempts: 2,
+      onGiveUp: (deviceKey) => givenUp.push(deviceKey),
+    });
+    sender.markReady('ok:7000', 40);
+    sender.markReady('gone:7000', 40);
+    sender.forget('gone:7000');
+    while (timers.length) timers.shift()();
+    expect(givenUp).toEqual([]);
+  });
+
   test('forgets the device and rethrows when sending throws', () => {
     const sender = createAirplayVolumeSender({
       sendVolume: () => { throw new Error('boom'); },
@@ -96,5 +128,33 @@ describe('createAirplayVolumeSender (#58)', () => {
     });
     expect(() => sender.markReady('a:7000', 60)).toThrow('boom');
     expect(() => sender.apply('a:7000', 70)).not.toThrow(); // no longer ready: just remembered
+  });
+});
+
+describe('startingAirplayVolume', () => {
+  test('never starts a session louder than its stored volume', () => {
+    // The fork starts at `options.volume || 50`, so 0 would start at 50.
+    expect(startingAirplayVolume(0)).toBe(1);
+    expect(startingAirplayVolume(1)).toBe(1);
+    expect(startingAirplayVolume(35)).toBe(35);
+    expect(startingAirplayVolume(100)).toBe(100);
+  });
+
+});
+
+describe('stopAirplayDevice', () => {
+  test('stops, then forgets', () => {
+    const calls = [];
+    stopAirplayDevice({ stop: key => calls.push(['stop', key]), forget: key => calls.push(['forget', key]) }, 'a:7000');
+    expect(calls).toEqual([['stop', 'a:7000'], ['forget', 'a:7000']]);
+  });
+
+  test('forgets even when stopping throws, and lets the error reach the caller', () => {
+    const forgotten = [];
+    expect(() => stopAirplayDevice({
+      stop: () => { throw new Error('socket closed'); },
+      forget: key => forgotten.push(key),
+    }, 'a:7000')).toThrow('socket closed');
+    expect(forgotten).toEqual(['a:7000']);
   });
 });

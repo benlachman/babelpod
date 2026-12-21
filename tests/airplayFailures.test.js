@@ -49,6 +49,33 @@ describe('sanitizeSpeakerName', () => {
     expect(sanitizeSpeakerName('Kit\u202Echen\u200B\u2066 Room\uFEFF')).toBe('Kitchen Room');
   });
 
+  test('never cuts a ZWJ family emoji at the cap: it is kept whole or dropped whole', () => {
+    const family = '👨‍👩‍👧‍👦';
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${family}`)).toBe(`${'x'.repeat(63)}${family}`);
+    expect(sanitizeSpeakerName(`${'x'.repeat(64)}${family}`)).toBe('x'.repeat(64));
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${family}${family}`)).toBe(`${'x'.repeat(63)}${family}`);
+  });
+
+  test('never cuts a flag at the cap', () => {
+    const flag = '🇩🇪';
+    expect(sanitizeSpeakerName(`${'x'.repeat(63)}${flag}`)).toBe(`${'x'.repeat(63)}${flag}`);
+    expect(sanitizeSpeakerName(`${'x'.repeat(64)}${flag}`)).toBe('x'.repeat(64));
+  });
+
+  test('keeps the zero-width non-joiner a Persian name needs', () => {
+    expect(sanitizeSpeakerName('می‌خواهم')).toBe('می‌خواهم');
+  });
+
+  test('keeps the zero-width joiner in an emoji sequence', () => {
+    expect(sanitizeSpeakerName('Kids 👩‍👧')).toBe('Kids 👩‍👧');
+  });
+
+  test('strips every bidirectional control but keeps the text', () => {
+    const controls = ['\u061C', '\u200E', '\u200F', '\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069'];
+    expect(sanitizeSpeakerName(`a${controls.join('b')}c`)).toBe('abbbbbbbbbbbc');
+    expect(sanitizeSpeakerName('Kitchen\u202Egpj.exe')).toBe('Kitchengpj.exe');
+  });
+
   test('copes with a missing name', () => {
     expect(sanitizeSpeakerName(undefined)).toBe('');
   });
