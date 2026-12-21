@@ -24,6 +24,7 @@ const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, b
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
+const { parseCpuSerial, generateUnitId, defaultDisplayName } = require('./lib/unitIdentity');
 
 // =======================
 // 1a) Log level
@@ -46,6 +47,8 @@ const CONFIG_PATH = path.join(__dirname, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
+  // Fallback unit id for machines without a Pi serial; generated once, then kept
+  unitId: null,
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
@@ -75,6 +78,7 @@ const DEFAULT_CONFIG = {
 };
 
 let config = { ...DEFAULT_CONFIG };
+let configHadDisplayName = false;
 
 function loadConfig() {
   try {
@@ -86,6 +90,7 @@ function loadConfig() {
       if (key in parsed) clean[key] = parsed[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
+    configHadDisplayName = 'displayName' in clean;
     console.log("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -136,6 +141,23 @@ try {
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
+
+// Stable per-unit id: the Pi serial, else a random id persisted in the config
+let unitId = null;
+try {
+  unitId = parseCpuSerial(fs.readFileSync('/proc/cpuinfo', 'utf8'));
+} catch (error) {
+  // No /proc/cpuinfo (e.g. macOS): fall through to the persisted id
+}
+if (!unitId) {
+  unitId = config.unitId || generateUnitId();
+  if (config.unitId !== unitId) saveConfig({ unitId });
+}
+// A display name the user set is never replaced; only the default is chosen here
+if (!configHadDisplayName) {
+  const defaultName = defaultDisplayName(hostname(), unitId);
+  if (defaultName !== config.displayName) saveConfig({ displayName: defaultName });
+}
 
 // =======================
 // 3) Global AirTunes & local processes
@@ -827,6 +849,7 @@ function buildCleanOutputs() {
 function buildStatePayload() {
   const state = {
     version: 1,
+    unitId,
     sessionOwner,
     inputs: buildCleanInputs(),
     outputs: buildCleanOutputs(),
@@ -1055,7 +1078,8 @@ function advertiseService() {
     advertise = mdns.createAdvertisement(mdns.tcp('babelpod'), p, {
       name: config.displayName || hostname().replace('.local', ''),
       txt: {
-        info: "A BabelPod audio server"
+        info: "A BabelPod audio server",
+        id: unitId
       }
     });
     console.log("Advertising BabelPod service:", advertise);

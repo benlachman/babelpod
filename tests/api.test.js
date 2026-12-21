@@ -98,6 +98,17 @@ afterEach(() => {
 describe('Socket.IO API Contract', () => {
 
   describe('Connection and state', () => {
+    test('state includes a stable unitId of 16 hex digits', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      expect(state.unitId).toMatch(/^[0-9a-f]{16}$/);
+
+      const secondClient = await connectClient();
+      const secondState = await waitForEvent(secondClient, 'state');
+      secondClient.disconnect();
+      expect(secondState.unitId).toBe(state.unitId);
+    });
+
     test('receives state event on connection with correct shape', async () => {
       client = await connectClient();
       const state = await waitForEvent(client, 'state');
@@ -326,6 +337,23 @@ describe('Socket.IO API Contract', () => {
       client.emit('setConfig', { defaultVolume: 60 });
       const config = await configPromise;
       expect(config.defaultVolume).toBe(60);
+    });
+
+    test('setConfig cannot change unitId', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      await becomeOwner(client);
+
+      const configPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { unitId: 'ffffffffffffffff', defaultVolume: 61 });
+      const config = await configPromise;
+      expect(config.defaultVolume).toBe(61);
+      expect(config.unitId).not.toBe('ffffffffffffffff');
+
+      const secondClient = await connectClient();
+      const secondState = await waitForEvent(secondClient, 'state');
+      secondClient.disconnect();
+      expect(secondState.unitId).toBe(state.unitId);
     });
 
     test('setConfig persists and sanitizes per-speaker default volumes', async () => {
