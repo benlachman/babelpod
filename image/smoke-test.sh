@@ -21,8 +21,8 @@ removed_tool_allowlist='
 /usr/lib/modules/*/dtb/overlays/README documentation of overlay parameters, not a call
 /usr/lib/ssl/misc/tsget.pl the OpenSSL sample timestamp client (needs Getopt::Std); nothing on the unit runs it
 /usr/lib/aarch64-linux-gnu/perl-base/Getopt/Long.pm perl-base itself; loads Pod::Usage only inside HelpMessage
-/usr/sbin/adduser loads Encode and I18N::Langinfo in eval and falls back to US-ASCII (adduser 3.152)
-/usr/sbin/deluser same, and File::Find only for --remove-home/--remove-all-files, which says to install perl
+/usr/sbin/adduser loads Encode and I18N::Langinfo in eval; the check below runs it with perl-base only
+/usr/sbin/deluser same, plus File::Find for --remove-home only; the check below runs it with perl-base only
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
@@ -30,6 +30,8 @@ removed_tool_allowlist='
 scratch_directory=
 mount_point=
 boot_mount_point=
+overlay_store=
+overlay_root=
 loop_device=
 failures=0
 
@@ -57,7 +59,7 @@ remove_scratch_directory() {
 # Unmounts in reverse order of mounting, checking each, then detaches the loop device
 cleanup() {
   local target
-  for target in "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
+  for target in "$overlay_root/dev" "$overlay_root" "$overlay_store" "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
     if [ "$target" != /dev ] && [ "$target" != /mnt ] && mountpoint -q "$target" 2>/dev/null; then
       umount "$target" || echo "WARNING: could not unmount $target" >&2
     fi
@@ -156,16 +158,19 @@ check "airspin-hostname.service is enabled" bash -c "[ \"\$(systemctl --root='$m
 check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/airspin-set-hostname" -a -x "$mount_point/usr/local/sbin/airspin-seed-config"
 check "vcgencmd is on PATH (undervoltage diagnostics)" chroot "$mount_point" sh -c 'command -v vcgencmd'
 check "airspin-throttle-log.service and its timer are enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-throttle-log.service airspin-throttle-log.timer | sort -u)\" = enabled ]"
+echo "Units that pull in bluetooth.target:"; grep -rl 'bluetooth\.target' "$mount_point"/etc/systemd "$mount_point"/usr/lib/systemd "$mount_point"/usr/lib/udev 2>/dev/null | sed "s|^$mount_point|  |"
 check "Node's licence is in /usr/share/doc/nodejs" test -s "$mount_point/usr/share/doc/nodejs/LICENSE"
 dpkg_audit=$(chroot "$mount_point" dpkg --audit 2>&1)
 check "dpkg --audit is clean${dpkg_audit:+: $dpkg_audit}" test -z "$dpkg_audit"
 
 # Undeclared uses of what docs/baselines.md removed: full perl, and the console, device-tree,
-# USB/PCI and EEPROM tools. Searches maintainer scripts and text files under /usr/{bin,sbin,lib}.
-search_paths=("$mount_point"/var/lib/dpkg/info "$mount_point"/usr/bin "$mount_point"/usr/sbin "$mount_point"/usr/lib)
-maintainer_scripts=$(find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$')
-perl_scripts=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
-tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
+# USB/PCI and EEPROM tools. Searches maintainer scripts and the files under /etc, /usr/bin,
+# /usr/sbin, /usr/lib, /usr/libexec and /usr/share (kernel postinst.d and initramfs hooks included).
+search_paths=("$mount_point"/etc "$mount_point"/usr/bin "$mount_point"/usr/sbin "$mount_point"/usr/lib "$mount_point"/usr/libexec "$mount_point"/usr/share)
+searched_files=$({ find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$'
+  find "${search_paths[@]}" -xdev -type f; })
+perl_scripts=$(echo "$searched_files" | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
+tool_mentions=$(echo "$searched_files" | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
 # A perl script is fine if every module it uses or requires loads with perl-base alone.
 # (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
 perl_modules=$(for script in $perl_scripts; do
@@ -193,6 +198,17 @@ unexplained=$(printf '%s\n' $perl_failures $tool_mentions | sed "s|^$mount_point
     [ -n "$pattern" ] && [[ $path == $pattern ]] && allowed=yes
   done <<< "$removed_tool_allowlist"
   [ -n "$path" ] && [ "$allowed" = no ] && echo "$path"; done | paste -sd' ')
+# Proof for the adduser and deluser entries: run both, with perl-base only, on a writable
+# overlay of the image (the image itself stays read-only and unchanged).
+overlay_store=$scratch_directory/overlay-store
+overlay_root=$scratch_directory/overlay-root
+mkdir "$overlay_store" "$overlay_root"
+mount -t tmpfs tmpfs "$overlay_store" && mkdir "$overlay_store/upper" "$overlay_store/work"
+mount -t overlay overlay -o "lowerdir=$mount_point,upperdir=$overlay_store/upper,workdir=$overlay_store/work" "$overlay_root"
+mount -t tmpfs -o mode=755 tmpfs "$overlay_root/dev" && mknod -m 666 "$overlay_root/dev/null" c 1 3
+check "adduser --system and deluser work with perl-base alone" chroot "$overlay_root" sh -c \
+  'adduser --system --no-create-home --quiet smoke-test-user && id smoke-test-user && deluser --quiet smoke-test-user && ! id smoke-test-user'
+umount "$overlay_root/dev" "$overlay_root" "$overlay_store" || exit 1
 check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."

@@ -7,6 +7,8 @@ Description=Log the Pi's undervoltage and throttling flags
 
 [Service]
 Type=oneshot
+# A hung mailbox call must not hold up multi-user.target
+TimeoutStartSec=10s
 ExecStart=/usr/bin/vcgencmd get_throttled
 SyslogIdentifier=airspin-throttle
 
