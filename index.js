@@ -75,7 +75,7 @@ const DEFAULT_CONFIG = {
   // Idle limit: cut the plug when nothing above the threshold has played for
   // this long, even if the line is dead quiet (a powered-but-stopped turntable
   // reads like an unpowered one, so the dead-band rule above never sees it).
-  autoOffIdleEnabled: true,
+  autoOffIdleEnabled: false,
   autoOffIdleMinutes: 30
 };
 
@@ -469,16 +469,23 @@ function plugIsConfigured() {
   return !!plugController && plugController.isCommissioned();
 }
 
+// Readings arrive ~5-10 times a second. A longer gap means arecord stalled
+// (the input watchdog restarts the service after 30 s); a stall is not
+// evidence the turntable is idle, so the auto-off windows restart after one.
+const RMS_STALL_GAP_MS = 5000;
+
 const silenceAutoOff = new SilenceAutoOff({
   thresholdDb: config.autoOffSilenceThresholdDb,
   noiseFloorDb: config.autoOffNoiseFloorDb,
   durationMs: (config.autoOffSilenceMinutes || 20) * 60 * 1000,
+  maxGapMs: RMS_STALL_GAP_MS,
   onTrigger: handleAutoOffTrigger
 });
 
 const idleAutoOff = new IdleAutoOff({
   thresholdDb: config.autoOffSilenceThresholdDb,
   durationMs: config.autoOffIdleMinutes * 60 * 1000,
+  maxGapMs: RMS_STALL_GAP_MS,
   onTrigger: handleIdleAutoOffTrigger
 });
 
@@ -1460,12 +1467,12 @@ io.on('connection', socket => {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
     }
 
-    // Idle limit settings: boolean and whole minutes 5-240; drop anything else
+    // Idle limit settings: boolean and whole minutes 15-240; drop anything else
     if ('autoOffIdleEnabled' in filtered && typeof filtered.autoOffIdleEnabled !== 'boolean') {
       delete filtered.autoOffIdleEnabled;
     }
     if ('autoOffIdleMinutes' in filtered &&
-        !(Number.isInteger(filtered.autoOffIdleMinutes) && filtered.autoOffIdleMinutes >= 5 && filtered.autoOffIdleMinutes <= 240)) {
+        !(Number.isInteger(filtered.autoOffIdleMinutes) && filtered.autoOffIdleMinutes >= 15 && filtered.autoOffIdleMinutes <= 240)) {
       delete filtered.autoOffIdleMinutes;
     }
 

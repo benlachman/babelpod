@@ -369,7 +369,7 @@ describe('Socket.IO API Contract', () => {
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
       await validConfigPromise;
 
-      for (const invalidMinutes of [4, 241, 30.5, '30', null]) {
+      for (const invalidMinutes of [14, 241, 30.5, '30', null]) {
         const configPromise = waitForEvent(client, 'config');
         client.emit('setConfig', { autoOffIdleMinutes: invalidMinutes, autoOffIdleEnabled: 'yes' });
         const config = await configPromise;

@@ -622,3 +622,118 @@ describe('IdleAutoOff alongside the dead-band rule', () => {
     expect(idleTrigger).not.toHaveBeenCalled();
   });
 });
+
+describe('IdleAutoOff and the dead-band rule on the same plug', () => {
+  const MINUTE = 60 * 1000;
+  const RUNOUT_NOISE = 0.0015; // ~-56 dBFS: inside the dead band
+  const DEAD_LINE = 0.0002;    // ~-74 dBFS: below the noise floor
+
+  function createPair() {
+    let currentTime = 0;
+    const silenceTrigger = jest.fn();
+    const idleTrigger = jest.fn();
+    const silenceDetector = new SilenceAutoOff({
+      thresholdDb: -43, noiseFloorDb: -62, durationMs: 20 * MINUTE, smoothingAlpha: 1,
+      onTrigger: silenceTrigger, now: () => currentTime
+    });
+    const idleDetector = new IdleAutoOff({
+      thresholdDb: -43, durationMs: 30 * MINUTE, smoothingAlpha: 1,
+      onTrigger: idleTrigger, now: () => currentTime
+    });
+    // Mirrors updateAutoOffArming: both follow the plug being on
+    const setPlugOn = plugOn => {
+      silenceDetector.setArmed(plugOn);
+      idleDetector.setActive(plugOn);
+    };
+    const advance = (minutes, rms) => {
+      for (let minute = 0; minute < minutes; minute++) {
+        currentTime += MINUTE;
+        silenceDetector.handleRms(rms);
+        idleDetector.handleRms(rms);
+      }
+    };
+    return { silenceTrigger, idleTrigger, setPlugOn, advance };
+  }
+
+  test('dead band fires first, then the idle rule does not fire or retry against the off plug', () => {
+    const { silenceTrigger, idleTrigger, setPlugOn, advance } = createPair();
+    setPlugOn(true);
+    advance(21, RUNOUT_NOISE);
+    expect(silenceTrigger).toHaveBeenCalledTimes(1);
+
+    setPlugOn(false); // the plug reports off after the cut
+    advance(120, DEAD_LINE);
+    expect(idleTrigger).not.toHaveBeenCalled();
+    expect(silenceTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('turning the plug back on restarts the idle window from that moment', () => {
+    const { idleTrigger, setPlugOn, advance } = createPair();
+    setPlugOn(true);
+    advance(25, DEAD_LINE);
+    setPlugOn(false);
+    advance(60, DEAD_LINE);
+    setPlugOn(true);
+    advance(29, DEAD_LINE);
+    expect(idleTrigger).not.toHaveBeenCalled();
+    advance(2, DEAD_LINE);
+    expect(idleTrigger).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('input stall (no readings arrive)', () => {
+  const MINUTE = 60 * 1000;
+  const STALL_GAP_MS = 5000;
+  const RUNOUT_NOISE = 0.0015;
+  const DEAD_LINE = 0.0002;
+
+  test('idle limit does not count a stall as idle time', () => {
+    let currentTime = 0;
+    const onTrigger = jest.fn();
+    const detector = new IdleAutoOff({
+      thresholdDb: -43, durationMs: 30 * MINUTE, smoothingAlpha: 1, maxGapMs: STALL_GAP_MS,
+      onTrigger, now: () => currentTime
+    });
+    detector.setActive(true);
+    // Playing music, then arecord stops delivering for an hour
+    currentTime += 10 * MINUTE;
+    detector.handleRms(0.05);
+    currentTime += 60 * MINUTE;
+    // First reading after the stall is quiet; it must not fire from the gap
+    detector.handleRms(DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+    // A fresh full window of readings is still required
+    for (let second = 0; second < 29 * 60; second++) {
+      currentTime += 1000;
+      detector.handleRms(DEAD_LINE);
+    }
+    expect(onTrigger).not.toHaveBeenCalled();
+    for (let second = 0; second < 61; second++) {
+      currentTime += 1000;
+      detector.handleRms(DEAD_LINE);
+    }
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('dead-band rule restarts its window after a stall', () => {
+    let currentTime = 0;
+    const onTrigger = jest.fn();
+    const detector = new SilenceAutoOff({
+      thresholdDb: -43, noiseFloorDb: -62, durationMs: 20 * MINUTE, smoothingAlpha: 1,
+      maxGapMs: STALL_GAP_MS, onTrigger, now: () => currentTime
+    });
+    detector.setArmed(true);
+    for (let second = 0; second < 15 * 60; second++) {
+      currentTime += 1000;
+      detector.handleRms(RUNOUT_NOISE);
+    }
+    currentTime += 30 * MINUTE; // stall
+    detector.handleRms(RUNOUT_NOISE);
+    expect(onTrigger).not.toHaveBeenCalled();
+    for (let second = 0; second < 19 * 60; second++) {
+      currentTime += 1000;
+      detector.handleRms(RUNOUT_NOISE);
+    }
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+});
