@@ -212,6 +212,14 @@ async function main() {
 
     socket.emit('setInput', { id: 'plughw:9,9' }); // served by the stand-in arecord
     await waitForEvent(socket, 'input', (payload) => payload.id === 'plughw:9,9', 10000);
+    // Early mDNS announcements can carry only a link-local IPv6 address, which
+    // cannot be connected to; BabelPod replaces it once the IPv4 record arrives
+    const receiverHasIpv4Address = () => {
+      const announcements = [...serverLogText.matchAll(/(?:discovered: .+ at|moved from \S+ to) (\S+)/g)];
+      return /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(announcements.at(-1)?.[1] || '');
+    };
+    await waitUntil(receiverHasIpv4Address, 30000);
+
     // Full volume (0 dB at the receiver) has to be set before the output is
     // selected: a setVolume sent while the session is still connecting is lost
     socket.emit('setVolume', { value: 100 });
