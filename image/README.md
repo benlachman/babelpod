@@ -33,7 +33,9 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - NetworkManager (with wpa_supplicant), avahi, ALSA utilities, systemd-timesyncd.
 - Node 24 from the official tarball in `/usr/local`, pinned in `layer/airspin.yaml` and checked against its SHA-256. npm is removed after the build.
 - BabelPod in `/opt/babelpod`, installed with `npm install --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`.
-- Hostname `airspin`. No SSH server. The default `pi` account has no password.
+- Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX`, the last 4 hex of `sha256(Pi serial from /proc/cpuinfo)`, and does nothing once the hostname already has that form. **This must match the unit id in `lib/unitIdentity.js` once PR 43 lands.** The renamed `/etc/hostname` will need to live on `/data` when the root goes read-only.
+- `airspin-seed-config` (run before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
+- No SSH server. The default `pi` account has no password.
 - Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
 
 ## Known gaps in this slice

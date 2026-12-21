@@ -58,6 +58,8 @@ for unit in apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer e2scrub_re
   check "$unit is masked" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled '$unit' 2>&1)\" = masked ]"
 done
 check "hostname is airspin" bash -c "[ \"\$(cat '$mount_point/etc/hostname')\" = airspin ]"
+check "airspin-hostname.service is enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-hostname.service)\" = enabled ]"
+check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/airspin-set-hostname" -a -x "$mount_point/usr/local/sbin/airspin-seed-config"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."

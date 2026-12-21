@@ -63,7 +63,7 @@ mmdebstrap:
     - git
   customize-hooks:
     - ${IGconf_airspin_assetdir}/airspin.d/scripts/install-babelpod "$1"
-    - $BDEBSTRAP_HOOKS/enable-units "$1" babelpod avahi-daemon
+    - $BDEBSTRAP_HOOKS/enable-units "$1" babelpod avahi-daemon airspin-hostname
     # Boot-time budget: nothing here may run on a device with no apt access,
     # no modem, no cloud, and a root that is never fsck'd.
     - |-

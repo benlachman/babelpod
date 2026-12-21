@@ -1,0 +1,10 @@
+#!/bin/sh
+# Seeds /data/babelpod.config.json on first boot. Never overwrites an existing config.
+set -eu
+
+config=/data/babelpod.config.json
+[ -e "$config" ] && exit 0
+temporary=$config.tmp
+printf '{\n  "autoOffIdleEnabled": true\n}\n' > "$temporary"
+chown babelpod:babelpod "$temporary"
+mv "$temporary" "$config"

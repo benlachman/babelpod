@@ -1,0 +1,23 @@
+#!/bin/sh
+# First-boot step: name the unit airspin-XXXX, where XXXX is the last 4 hex of
+# sha256(Pi serial). Idempotent: does nothing once the hostname has that form.
+# Must match the unit id in lib/unitIdentity.js (a truncated SHA-256 of the
+# serial); revisit when that file lands.
+set -eu
+
+current=$(cat /etc/hostname)
+case $current in
+  airspin-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) exit 0 ;;
+esac
+
+serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
+if [ -z "$serial" ]; then
+  echo "airspin-set-hostname: no serial in /proc/cpuinfo, keeping $current" >&2
+  exit 0
+fi
+suffix=$(printf '%s' "$serial" | sha256sum | cut -c61-64)
+name="airspin-$suffix"
+
+echo "$name" > /etc/hostname
+hostname "$name"
+sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1   $name/" /etc/hosts
