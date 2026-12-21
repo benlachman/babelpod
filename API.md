@@ -262,10 +262,10 @@ BabelPod stores instance configuration in `babelpod.config.json` alongside the s
 
 Every HTTP request and Socket.IO handshake (polling and websocket) is checked, and refused with `403` (Socket.IO: `connect_error`) when:
 
-- the `Host` header is not an IPv4/IPv6 literal, `localhost`, the box's own name (`<hostname>` or `<hostname>.local`, case-insensitive), or an entry in config `allowedHosts` (default `[]`). This stops DNS rebinding.
+- the `Host` header is not an IPv4/IPv6 literal, `localhost`, any name ending in `.local` (case-insensitive, with or without port), the box's bare `<hostname>`, or an entry in config `allowedHosts` (default `[]`). A DNS-rebinding attacker's Host is their own domain, never `.local`, so this stops DNS rebinding. The `403` body is a plain-text message listing the accepted kinds of Host; it never echoes the request's Host.
 - an `Origin` header is present and is not `http(s)://` plus the same host and port as `Host` (including `null`). This stops cross-site WebSocket hijacking.
 
-A missing `Origin` is allowed (native apps don't send one). The same-origin web UI and the iOS app are unaffected. Denials are logged at warn level, at most once a minute per reason.
+A missing `Origin` is allowed (native apps don't send one). Behind a reverse proxy, pass the original `Host` through (or add the proxy's name to `allowedHosts`): `Origin` is compared to the `Host` the server sees. While the future provisioning setup mode (captive portal, see `docs/firmware-image.md`) is active, the `Host` check is skipped because the portal answers every name; the `Origin` check still applies. The same-origin web UI and the iOS app are unaffected. Denials are logged at warn level, at most once a minute per reason.
 
 ## Autoconnect
 

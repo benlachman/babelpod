@@ -24,7 +24,7 @@ const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, b
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
-const { checkRequestOrigin, createRateLimitedLogger } = require('./lib/requestOrigin');
+const { DENIED_HOST_MESSAGE, checkRequestOrigin, createRateLimitedLogger } = require('./lib/requestOrigin');
 
 // =======================
 // 1a) Log level
@@ -155,7 +155,7 @@ function isRequestAllowed(request) {
 }
 app.use((request, response, next) => {
   if (isRequestAllowed(request)) return next();
-  response.status(403).type('text/plain').send('Forbidden');
+  response.status(403).type('text/plain').send(DENIED_HOST_MESSAGE);
 });
 const io = new Server(server, {
   allowRequest: (request, callback) => callback(null, isRequestAllowed(request))

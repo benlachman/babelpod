@@ -177,6 +177,22 @@ describe('Socket.IO API Contract', () => {
       expect(await getWithHost('evil.example')).toBe(403);
     });
 
+    test('the 403 for a denied Host explains what is accepted and does not echo the Host', async () => {
+      const body = await new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: TEST_PORT, path: '/', headers: { Host: 'evil-marker.example' } }, (response) => {
+          let text = '';
+          response.on('data', (chunk) => { text += chunk; });
+          response.on('end', () => resolve(text));
+        }).on('error', reject);
+      });
+      expect(body).toMatch(/\*\.local names/);
+      expect(body).not.toMatch(/evil-marker/);
+    });
+
+    test('GET / with a .local Host header succeeds', async () => {
+      expect(await getWithHost(`some-other-box.local:${TEST_PORT}`)).toBe(200);
+    });
+
     test('GET / with an allowed Host header succeeds', async () => {
       expect(await getWithHost(`localhost:${TEST_PORT}`)).toBe(200);
     });

@@ -9,7 +9,8 @@ describe('checkRequestOrigin Host', () => {
   test.each([
     ['192.168.1.20'], ['192.168.1.20:3000'], ['[::1]'], ['[::1]:3000'], ['[fe80::1]:3000'],
     ['localhost'], ['localhost:3000'], ['LOCALHOST:3000'],
-    ['airspin-1a2b'], ['airspin-1a2b.local'], ['airspin-1a2b.local:3000'], ['AirSpin-1A2B.LOCAL:3000']
+    ['airspin-1a2b'], ['airspin-1a2b.local'], ['airspin-1a2b.local:3000'], ['AirSpin-1A2B.LOCAL:3000'],
+    ['other-box.local'], ['living-room.local:3000'], ['Other-Box.LOCAL'], ['other-box.local.']
   ])('allows %s', (hostHeader) => {
     expect(check(hostHeader, undefined).allowed).toBe(true);
   });
@@ -23,12 +24,20 @@ describe('checkRequestOrigin Host', () => {
     expect(check('music.example.home:3000', undefined, { allowedHosts: ['Music.Example.Home'] }).allowed).toBe(true);
   });
 
-  test.each([['evil.example'], ['evil.example:3000'], ['airspin-1a2b.evil.example'], ['other-box.local']])(
+  test.each([['evil.example'], ['evil.example:3000'], ['airspin-1a2b.evil.example'], ['local.evil.example'], ['evil.local.example'], ['notlocal']])(
     'denies rebinding host %s', (hostHeader) => {
       const decision = check(hostHeader, undefined);
       expect(decision.allowed).toBe(false);
       expect(decision.reason).toMatch(/Host/);
     });
+
+  test('allows any Host while setup mode is active, but still checks Origin', () => {
+    const setupModeActive = () => true;
+    expect(check('captive.apple.com', undefined, { setupModeActive }).allowed).toBe(true);
+    expect(check('evil.example:3000', 'http://evil.example:3000', { setupModeActive }).allowed).toBe(true);
+    expect(check('captive.apple.com', 'http://evil.example', { setupModeActive }).allowed).toBe(false);
+    expect(check('captive.apple.com', undefined, { setupModeActive: () => false }).allowed).toBe(false);
+  });
 
   test('denies a missing Host header', () => {
     expect(check(undefined, undefined).allowed).toBe(false);
