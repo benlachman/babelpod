@@ -141,6 +141,7 @@ done
 check "hostname is airspin" bash -c "[ \"\$(cat '$mount_point/etc/hostname')\" = airspin ]"
 check "airspin-hostname.service is enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-hostname.service)\" = enabled ]"
 check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/airspin-set-hostname" -a -x "$mount_point/usr/local/sbin/airspin-seed-config"
+check "vcgencmd is on PATH (undervoltage diagnostics)" chroot "$mount_point" sh -c 'command -v vcgencmd'
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."

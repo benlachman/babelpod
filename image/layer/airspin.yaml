@@ -70,6 +70,9 @@ mmdebstrap:
     # keyboard, which this device never has. Autoremove then drops what only these
     # needed, and, with recommends and suggests not counted, what nothing depends on
     # (binutils, perl, make). The remaining man pages and Debian changelogs go; copyright files stay.
+    # raspi-utils-core stays: its vcgencmd (get_throttled) diagnoses undervoltage,
+    # the likeliest field fault on a Zero 2 W. Marked manual so autoremove keeps it.
+    - chroot "$1" apt-mark manual raspi-utils-core
     - chroot "$1" apt-get purge --autoremove --yes rpi-eeprom raspinfo console-setup keyboard-configuration kbd xkb-data
     - chroot "$1" apt-get autoremove --purge --yes -o APT::AutoRemove::RecommendsImportant=false
         -o APT::AutoRemove::SuggestsImportant=false

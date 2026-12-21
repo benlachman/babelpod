@@ -53,6 +53,9 @@ while [ "$SECONDS" -lt "$stay_until" ]; do
 done
 [ "$steady" = yes ] && pass "babelpod.service stayed up 30 s with the same PID and no restart" || fail "babelpod.service stayed up 30 s (state $(state), PID was $main_pid now $(show MainPID), restarts $(show NRestarts))"
 
+# vcgencmd needs the VideoCore mailbox (/dev/vcio), which QEMU's raspi3b may not emulate: a note, not a check
+if throttled=$(vcgencmd get_throttled 2>&1); then note "vcgencmd get_throttled: $throttled"; else note "vcgencmd get_throttled did not run under emulation: $throttled"; fi
+
 # 2. Sound: the virtual machine has no sound card, so load the kernel's dummy one
 if modprobe snd-dummy && udevadm settle --timeout=30; then pass "snd-dummy loaded: $(head -n 1 /proc/asound/cards)"; else fail "snd-dummy loaded"; fi
 
