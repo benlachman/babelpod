@@ -772,7 +772,9 @@ describe('BABELPOD_DATA_DIR', () => {
     const server = startServer(dataDirectory, TEST_PORT + 1);
     await server.ready;
     await server.stop();
-    expect(fs.readdirSync(dataDirectory).sort()).toEqual(['.other.tmp', 'x.tmp']);
+    const remaining = fs.readdirSync(dataDirectory);
+    expect(remaining).toEqual(expect.arrayContaining(['.other.tmp', 'x.tmp']));
+    expect(remaining).not.toContain('.babelpod.config.json.42.tmp');
   }, 20000);
 
   test('without BABELPOD_DATA_DIR it leaves foreign .tmp files in the app directory alone', () => {

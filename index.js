@@ -207,7 +207,10 @@ try {
 } catch (error) {
   // No /proc/cpuinfo (e.g. macOS): fall through to the persisted or random id
 }
-const { unitId, shouldPersist: shouldPersistUnitId } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+// The id is an identifier, not a secret: it is broadcast on the LAN, so nothing may authenticate with it.
+// A cloned SD card keeps the old id; that is accepted.
+const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
 if (shouldPersistUnitId) saveConfig({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
