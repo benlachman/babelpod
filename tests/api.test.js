@@ -341,6 +341,43 @@ describe('Socket.IO API Contract', () => {
     });
   });
 
+  describe('Idle auto-off config', () => {
+    test('state.config and config carry idle defaults', async () => {
+      client = await connectClient();
+      const state = await waitForEvent(client, 'state');
+      expect(state.config.autoOffIdleEnabled).toBe(true);
+      expect(state.config.autoOffIdleMinutes).toBe(30);
+    });
+
+    test('setConfig accepts autoOffIdleEnabled and autoOffIdleMinutes', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+
+      const configPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
+      const config = await configPromise;
+      expect(config.autoOffIdleEnabled).toBe(false);
+      expect(config.autoOffIdleMinutes).toBe(45);
+    });
+
+    test('setConfig ignores out-of-range or non-integer idle settings', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+
+      const validConfigPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
+      await validConfigPromise;
+
+      for (const invalidMinutes of [4, 241, 30.5, '30', null]) {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', { autoOffIdleMinutes: invalidMinutes, autoOffIdleEnabled: 'yes' });
+        const config = await configPromise;
+        expect(config.autoOffIdleMinutes).toBe(45);
+        expect(config.autoOffIdleEnabled).toBe(false);
+      }
+    });
+  });
+
   describe('Autoconnect', () => {
     test('setAutoconnect to listening emits autoconnect state', async () => {
       client = await connectClient();

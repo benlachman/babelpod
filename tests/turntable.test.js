@@ -3,7 +3,7 @@
  * plug controller state/change-event behavior.
  */
 
-const { dbfsFromRms, SilenceAutoOff } = require('../lib/turntable');
+const { dbfsFromRms, SilenceAutoOff, IdleAutoOff } = require('../lib/turntable');
 const { MatterPlugController } = require('../lib/plugController');
 
 describe('dbfsFromRms', () => {
@@ -490,5 +490,135 @@ describe('SilenceAutoOff retries a failed power-off', () => {
 
   test('fires once when the power-off succeeds', async () => {
     expect(await countTriggers(async () => true)).toBe(1);
+  });
+});
+
+describe('IdleAutoOff', () => {
+  const MINUTE = 60 * 1000;
+  const LOUD = 0.05;      // ~-26 dBFS: music playing
+  const DEAD_LINE = 0.0002; // ~-74 dBFS: powered-but-stopped turntable, same as unpowered
+
+  function createDetector(overrides = {}) {
+    let currentTime = 0;
+    const onTrigger = jest.fn();
+    const detector = new IdleAutoOff({
+      thresholdDb: -43,
+      durationMs: 30 * MINUTE,
+      smoothingAlpha: 1,
+      onTrigger,
+      now: () => currentTime,
+      ...overrides
+    });
+    detector.setActive(true);
+    const advance = (minutes, rms) => {
+      for (let minute = 0; minute < minutes; minute++) {
+        currentTime += MINUTE;
+        detector.handleRms(rms);
+      }
+    };
+    return { detector, onTrigger, advance, setTime: time => { currentTime = time; } };
+  }
+
+  test('fires after the limit of low level on a dead line', () => {
+    const { onTrigger, advance } = createDetector();
+    advance(29, DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+    advance(1, DEAD_LINE);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('fires for dead-band surface noise too, and only once', () => {
+    const { onTrigger, advance } = createDetector();
+    advance(60, 0.0015);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('signal above the threshold resets the timer', () => {
+    const { onTrigger, advance } = createDetector();
+    advance(29, DEAD_LINE);
+    advance(1, LOUD);
+    advance(29, DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+    advance(1, DEAD_LINE);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('never fires while audio above threshold keeps playing', () => {
+    const { onTrigger, advance } = createDetector();
+    advance(240, LOUD);
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  test('timer starts when activated, not at construction', () => {
+    const { detector, onTrigger, advance, setTime } = createDetector();
+    detector.setActive(false);
+    setTime(500 * MINUTE);
+    detector.setActive(true);
+    advance(29, DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+    advance(1, DEAD_LINE);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  test('does nothing while inactive (plug off, unreachable, or disabled)', () => {
+    const { detector, onTrigger, advance } = createDetector();
+    detector.setActive(false);
+    advance(120, DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  test('going inactive discards the timer', () => {
+    const { detector, onTrigger, advance } = createDetector();
+    advance(29, DEAD_LINE);
+    detector.setActive(false);
+    detector.setActive(true);
+    advance(29, DEAD_LINE);
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  test('retries after another full window when the power could not be cut', async () => {
+    const { detector, onTrigger, advance } = createDetector();
+    onTrigger.mockResolvedValueOnce(false);
+    advance(30, DEAD_LINE);
+    await Promise.resolve();
+    await Promise.resolve();
+    advance(29, DEAD_LINE);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    advance(1, DEAD_LINE);
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+    expect(detector.triggered).toBe(true);
+  });
+
+  test('configure changes the limit and threshold', () => {
+    const { detector, onTrigger, advance } = createDetector();
+    detector.configure({ durationMs: 5 * MINUTE, thresholdDb: -20 });
+    advance(5, LOUD); // -26 dBFS is now below the -20 dBFS threshold
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('IdleAutoOff alongside the dead-band rule', () => {
+  test('dead-band rule still fires on its own window while the idle limit is longer', () => {
+    const MINUTE = 60 * 1000;
+    let currentTime = 0;
+    const silenceTrigger = jest.fn();
+    const idleTrigger = jest.fn();
+    const silenceDetector = new SilenceAutoOff({
+      thresholdDb: -43, noiseFloorDb: -62, durationMs: 20 * MINUTE, smoothingAlpha: 1,
+      onTrigger: silenceTrigger, now: () => currentTime
+    });
+    const idleDetector = new IdleAutoOff({
+      thresholdDb: -43, durationMs: 30 * MINUTE, smoothingAlpha: 1,
+      onTrigger: idleTrigger, now: () => currentTime
+    });
+    silenceDetector.setArmed(true);
+    idleDetector.setActive(true);
+    for (let minute = 0; minute <= 20; minute++) {
+      silenceDetector.handleRms(0.0015);
+      idleDetector.handleRms(0.0015);
+      currentTime += MINUTE;
+    }
+    expect(silenceTrigger).toHaveBeenCalledTimes(1);
+    expect(idleTrigger).not.toHaveBeenCalled();
   });
 });

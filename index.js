@@ -21,7 +21,7 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
-const { SilenceAutoOff } = require('./lib/turntable');
+const { SilenceAutoOff, IdleAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 
@@ -71,7 +71,12 @@ const DEFAULT_CONFIG = {
   autoOffEnabled: false,
   autoOffSilenceThresholdDb: -43,
   autoOffNoiseFloorDb: -62,
-  autoOffSilenceMinutes: 20
+  autoOffSilenceMinutes: 20,
+  // Idle limit: cut the plug when nothing above the threshold has played for
+  // this long, even if the line is dead quiet (a powered-but-stopped turntable
+  // reads like an unpowered one, so the dead-band rule above never sees it).
+  autoOffIdleEnabled: true,
+  autoOffIdleMinutes: 30
 };
 
 let config = { ...DEFAULT_CONFIG };
@@ -440,7 +445,10 @@ function setAutoconnectState(newState) {
 // Hook RMS readings into autoconnect state machine and silence auto-off
 function wireRmsMonitor() {
   rmsMonitor.on('rms', tickAutoconnect);
-  rmsMonitor.on('rms', rms => silenceAutoOff.handleRms(rms));
+  rmsMonitor.on('rms', rms => {
+    silenceAutoOff.handleRms(rms);
+    idleAutoOff.handleRms(rms);
+  });
 }
 wireRmsMonitor();
 
@@ -468,6 +476,12 @@ const silenceAutoOff = new SilenceAutoOff({
   onTrigger: handleAutoOffTrigger
 });
 
+const idleAutoOff = new IdleAutoOff({
+  thresholdDb: config.autoOffSilenceThresholdDb,
+  durationMs: config.autoOffIdleMinutes * 60 * 1000,
+  onTrigger: handleIdleAutoOffTrigger
+});
+
 function buildTurntablePowerPayload() {
   return { on: plugController.isOn, reachable: plugController.isReachable };
 }
@@ -489,6 +503,16 @@ function updateAutoOffArming() {
     currentInput !== 'void' && plugController.isOn;
   if (armed !== silenceAutoOff.armed) log.info(`[auto-off] ${armed ? 'armed' : 'disarmed'}`);
   silenceAutoOff.setArmed(armed);
+
+  idleAutoOff.configure({
+    thresholdDb: config.autoOffSilenceThresholdDb,
+    durationMs: config.autoOffIdleMinutes * 60 * 1000
+  });
+  // The idle timer starts when the plug is first learned to be on (and
+  // reachable), which at startup is when the plug connects.
+  const idleActive = armed && config.autoOffIdleEnabled && plugController.isReachable;
+  if (idleActive !== idleAutoOff.active) log.info(`[auto-off] idle limit ${idleActive ? 'armed' : 'disarmed'}`);
+  idleAutoOff.setActive(idleActive);
 }
 
 // Returns whether the plug really went off; false makes the detector try again
@@ -502,6 +526,18 @@ async function handleAutoOffTrigger() {
     return false;
   }
   io.emit('status', { message: `Turntable powered off after ${minutes} min of silence` });
+  return true;
+}
+
+async function handleIdleAutoOffTrigger() {
+  const minutes = config.autoOffIdleMinutes;
+  log.info(`[auto-off] no signal above threshold for ${minutes} min — powering turntable off`);
+  const commandSucceeded = await applyTurntablePower(false);
+  if (!commandSucceeded || plugController?.isOn) {
+    log.warn('[auto-off] turntable is still on — will try again');
+    return false;
+  }
+  io.emit('status', { message: `Turntable powered off after ${minutes} min idle` });
   return true;
 }
 
@@ -1412,7 +1448,8 @@ io.on('connection', socket => {
     const allowedFields = [
       'displayName', 'defaultInputId', 'defaultOutputIds', 'defaultVolume', 'defaultOutputVolumes',
       'autoconnectEnabled', 'autoconnectThreshold',
-      'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes'
+      'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes',
+      'autoOffIdleEnabled', 'autoOffIdleMinutes'
     ];
     const filtered = {};
     for (const key of allowedFields) {
@@ -1421,6 +1458,15 @@ io.on('connection', socket => {
     // Sanitize the per-default-speaker volume map (clamp/round, drop malformed)
     if ('defaultOutputVolumes' in filtered) {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
+    }
+
+    // Idle limit settings: boolean and whole minutes 5-240; drop anything else
+    if ('autoOffIdleEnabled' in filtered && typeof filtered.autoOffIdleEnabled !== 'boolean') {
+      delete filtered.autoOffIdleEnabled;
+    }
+    if ('autoOffIdleMinutes' in filtered &&
+        !(Number.isInteger(filtered.autoOffIdleMinutes) && filtered.autoOffIdleMinutes >= 5 && filtered.autoOffIdleMinutes <= 240)) {
+      delete filtered.autoOffIdleMinutes;
     }
 
     saveConfig(filtered);
