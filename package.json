@@ -20,7 +20,7 @@
   "dependencies": {
     "@matter/main": "^0.17.2",
     "@project-chip/matter.js": "^0.17.2",
-    "airtunes2": "https://github.com/benlachman/node_airtunes2/releases/download/v2.4.9-babelpod.5/airtunes2-2.4.9-babelpod.5.tgz",
+    "airtunes2": "https://github.com/benlachman/node_airtunes2/releases/download/v2.4.9-babelpod.6/airtunes2-2.4.9-babelpod.6.tgz",
     "bluetoothctl": "https://github.com/DerDaku/node-bluetoothctl.git",
     "dnssd2": "^1.0.0",
     "express": "^4.22.3",
@@ -53,5 +53,8 @@
     "socket.io-adapter": "^2.5.8",
     "socket.io-parser": "^4.2.7",
     "ws": "^8.21.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
