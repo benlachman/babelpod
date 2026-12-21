@@ -60,3 +60,56 @@ describe('redactSecrets', () => {
     expect(redactText('unrelated', [null])).toBe('unrelated');
   });
 });
+
+describe('redaction edge cases', () => {
+  const { redactSecrets, redactText, logRedacted } = require('../lib/logger');
+
+  test('redactText finds a code written with dashes or spaces in any grouping', () => {
+    const code = '3497-011-2332';
+    ['3497 011 2332', '34970112332', '3497-0112332', '3497 - 011 - 2332', '349 701 123 32'].forEach(written =>
+      expect(redactText(`bad code ${written} rejected`, [code])).toBe('bad code [redacted] rejected'));
+  });
+
+  test('redactText leaves other numbers alone and ignores codes under 6 digits', () => {
+    expect(redactText('retry 3 of 5 at 10:30', ['3497-011-2332'])).toBe('retry 3 of 5 at 10:30');
+    expect(redactText('retry 3 of 5', ['35'])).toBe('retry 3 of 5');
+    expect(redactText('retry 12345 of 5', ['12345'])).toBe('retry 12345 of 5');
+  });
+
+  test('redactSecrets survives a cycle', () => {
+    const config = { displayName: 'BabelPod', turntablePlugPairingCode: '3497-011-2332' };
+    config.self = config;
+    const redacted = redactSecrets(config);
+    expect(redacted.self).toBe('[Circular]');
+    expect(redacted.turntablePlugPairingCode).toBe('[redacted]');
+  });
+
+  test('redactSecrets passes non-plain objects through as a type tag', () => {
+    const redacted = redactSecrets({ error: new Error('code 3497-011-2332'), buffer: Buffer.from('secret'), at: new Date(0) });
+    expect(redacted).toEqual({ error: '[Error]', buffer: '[Buffer]', at: '[Date]' });
+  });
+
+  test('the config-logging call used by index.js prints no secret at debug level', () => {
+    const sinks = recordingSinks();
+    const config = { displayName: 'BabelPod', turntablePlugPairingCode: '3497-011-2332', allowedHosts: ['a.local'] };
+    logRedacted(createLogger('debug', sinks), 'Loaded config:', config);
+    expect(sinks.log).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sinks.log.mock.calls)).not.toContain('3497');
+    expect(sinks.log.mock.calls[0][1]).toEqual({ displayName: 'BabelPod', turntablePlugPairingCode: '[redacted]', allowedHosts: ['a.local'] });
+  });
+});
+
+describe('matterLogLevelFromEnvironment', () => {
+  const { matterLogLevelFromEnvironment } = require('../lib/plugController');
+
+  test('LOG_LEVEL=debug does not raise matter.js above info', () => {
+    expect(matterLogLevelFromEnvironment({ LOG_LEVEL: 'debug' })).toBe('info');
+    expect(matterLogLevelFromEnvironment({})).toBe('info');
+  });
+
+  test('LOG_LEVEL can quiet it, and MATTER_LOG_LEVEL alone can raise it', () => {
+    expect(matterLogLevelFromEnvironment({ LOG_LEVEL: 'warn' })).toBe('warn');
+    expect(matterLogLevelFromEnvironment({ LOG_LEVEL: 'debug', MATTER_LOG_LEVEL: 'debug' })).toBe('debug');
+    expect(matterLogLevelFromEnvironment({ MATTER_LOG_LEVEL: 'nonsense' })).toBe('info');
+  });
+});

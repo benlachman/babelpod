@@ -21,18 +21,18 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
-const { createLogger, redactSecrets, redactText } = require('./lib/logger');
+const { createLogger, logRedacted, redactText } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
 const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
-const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
+const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName, memberDroppedOutMessage } = require('./lib/airplayFailures');
 const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
-const { MatterPlugController } = require('./lib/plugController');
+const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
 const { commissionPlugAndSave } = require('./lib/plugSetup');
 const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
@@ -149,7 +149,7 @@ function loadConfig() {
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
-    log.debug("Loaded config:", redactSecrets(config));
+    logRedacted(log, "Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
@@ -177,7 +177,7 @@ function saveConfig(partial) {
     // Only adopt the new values once they are on disk
     config = updatedConfig;
     saved = true;
-    log.debug("Config saved:", redactSecrets(config));
+    logRedacted(log, "Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
@@ -269,6 +269,16 @@ function deselectRefusingOutput(output) {
   activeAirPlayDevices = activeAirPlayDevices.filter(key => !deviceKeys.includes(key));
 }
 
+// A stereo pair lost a member while the other plays on: the pair is no longer an
+// output, so the selection moves to the remaining member's own output. Its
+// session is left alone (the output list is not synced).
+function keepRemainingMember(pairOutputId, member) {
+  selectedOutputs = [...new Set(selectedOutputs.map(id => id === pairOutputId ? `air:${member.name}` : id))];
+  io.emit('output', { ids: selectedOutputs });
+  volume = computeGroupVolume();
+  io.emit('volume', { value: volume });
+}
+
 const handleAirplayFailure = createAirplayFailureHandler({
   getUnifiedOutputs: () => unifiedOutputs,
   isDeviceActive: deviceKey => activeAirPlayDevices.includes(deviceKey),
@@ -306,6 +316,7 @@ const airplaySessionSupervisor = createAirplaySessionSupervisor({
   },
   settleHosts: () => settlePendingAirplayHosts(),
   deselect: deselectRefusingOutput,
+  keepMember: keepRemainingMember,
   announce: message => io.emit('serverError', { message }),
   warn: message => log.warn(message),
 });
@@ -756,7 +767,7 @@ async function applyTurntablePower(on) {
 function createPlugController() {
   const controller = new MatterPlugController({
     storagePath: path.join(DATA_DIR, '.matter-storage'),
-    logLevel: process.env.LOG_LEVEL,
+    logLevel: matterLogLevelFromEnvironment(process.env),
     log
   });
   controller.on('change', ({ on, reachable }) => {
@@ -1193,6 +1204,15 @@ browser.on('serviceDown', data => {
 
       updateAllOutputs();
 
+      // A stereo pair that lost a member while the other plays on becomes that member
+      selectedOutputs.filter(id => id.startsWith('airpair:') && !unifiedOutputs.some(o => o.uiId === id)).forEach(pairId => {
+        const remaining = availableAirplayOutputs.find(({ stereo, host, port }) =>
+          stereo === pairId.slice('airpair:'.length) && activeAirPlayDevices.includes(`${host}:${port}`));
+        if (!remaining) return;
+        keepRemainingMember(pairId, remaining);
+        io.emit('serverError', { message: memberDroppedOutMessage(name, remaining.name) });
+      });
+
       // Remove offline devices from selectedOutputs
       const validIds = new Set(unifiedOutputs.map(o => o.uiId));
       const cleanedOutputs = selectedOutputs.filter(id => validIds.has(id));
@@ -1601,7 +1621,7 @@ io.on('connection', socket => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
 
-    log.debug("Updating config:", redactSecrets(data));
+    logRedacted(log, "Updating config:", data);
     const oldDisplayName = config.displayName;
 
     // Only allow known fields

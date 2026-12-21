@@ -33,6 +33,7 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
     stopped: [],
     messages: [],
     deselected: [],
+    outputEvents: [], // the selection as clients are sent it
     now: 0,
     timers: [],
   };
@@ -64,6 +65,10 @@ function createWorld({ sessionsBecomeReady = true } = {}) {
       world.deselected.push(output.uiId);
       world.selected = world.selected.filter(id => id !== output.uiId);
       supervisor.selectionChanged(output.uiId);
+    },
+    keepMember: (outputId, member) => {
+      world.selected = world.selected.map(id => id === outputId ? `air:${member.name}` : id);
+      world.outputEvents.push([...world.selected]);
     },
     announce: message => world.messages.push(message),
     warn: () => {},
@@ -274,9 +279,12 @@ describe('session supervisor with a fake discovery (#59)', () => {
       world.discover(['10.0.0.3'], { name: 'Right', pair: 'Pair' }); // queues a restart with back-off
       world.vanish('Right');
       world.advance(10000);
-      expect(world.messages).toEqual(['Pair has no reachable address yet. Check that it is on the same network, then select it again.']);
+      // clients are sent the remaining member's own output, which exists in the list
+      expect(world.messages).toEqual(['Right dropped out; Left is still playing.']);
+      expect(world.outputEvents).toEqual([['air:Left']]);
+      expect(world.selected).toEqual(['air:Left']);
+      expect(buildUnifiedOutputs([], world.devices).map(({ uiId }) => uiId)).toContain('air:Left');
       expect(world.deselected).toEqual([]);
-      expect(world.selected).toEqual(['airpair:Pair']);
       expect(world.ready.has('10.0.0.1:7000')).toBe(true);
       expect(world.stopped).not.toContain('10.0.0.1:7000');
     });
