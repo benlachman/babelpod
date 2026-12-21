@@ -26,7 +26,9 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 
 | | Target | Notes |
 |---|---|---|
-| Power-on to audio, known Wi-Fi | ≤ 25 s | Drop cloud-init, ModemManager, apt timers, man-db and e2scrub. A read-only root needs no fsck or journal flush. |
+| Status LED shows "starting" | ≤ 5 s after power-on | Set by the Pi firmware before Linux starts: a `gpio=<pin>=op,dh` line in `config.txt` turns the LED on during the firmware stage. A `gpio-leds` device-tree node then takes it over and blinks it until BabelPod takes control. The kernel alone takes 6.4 s, so this can't wait for userspace. |
+| Power-on to BabelPod ready | ≤ 30 s (47 s today) | Drop cloud-init, ModemManager, apt timers, man-db and e2scrub. A read-only root needs no fsck or journal flush. "Ready" means the server is listening and advertised over mDNS. |
+| Power-on to audio, known Wi-Fi | ≤ 25 s after Wi-Fi joins, ≤ 35 s from power-on | Autoconnect starts the first session once the input has signal |
 | Power-on to setup network visible, first boot | ≤ 30 s | |
 | OS and services, excluding BabelPod | ≤ 110 MB | |
 | BabelPod, 8 receivers, peak | ≤ 160 MB | |
@@ -39,6 +41,11 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 - **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and a signed update bundle (see [Updates](#updates)), both attached to the GitHub release with their source, as the AGPL requires.
 - **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, ALSA utilities, Node 24, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
 - **Image settings:** stock hostname `airspin`, so BabelPod falls back to the `AirSpin-XXXX` display name. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
+
+### Measuring boot in CI
+
+- **Every image build** boots the image under QEMU and checks that BabelPod starts and the right units are enabled and disabled. QEMU doesn't model the Zero 2 W's timing, so it can't check the budgets above.
+- **The timing budgets** need real hardware: a self-hosted GitHub Actions runner wired to a Zero 2 W with a USB power switch and a USB serial console. It flashes the image, cuts and restores power, and checks two things. First, the time to the LED GPIO going high, read by a second Pi or a GPIO-to-USB adapter. Second, the time to BabelPod's `listening` log line on the serial console. It fails the build if either budget is missed. Until that rig exists, the boot times are measured by hand on each release candidate and recorded in `docs/baselines.md`.
 
 ## Disk layout
 
@@ -90,7 +97,7 @@ One momentary button and one status LED on the board.
 | Short press | Opens the 2-minute pairing window (`docs/auth-design.md`) |
 | Hold 10 s | Factory reset: the LED flashes fast, then the box wipes `/data` (settings, plug pairing, paired clients, Wi-Fi), reboots and comes up in setup mode. The system partitions aren't touched. |
 
-LED: slow blink means setup mode, solid means connected, double blink means the pairing window is open, fast blink means factory reset or an update in progress.
+LED: on from the firmware stage then a steady blink means starting, slow blink means setup mode, solid means connected, double blink means the pairing window is open, fast blink means factory reset or an update in progress.
 
 ## Updates
 
