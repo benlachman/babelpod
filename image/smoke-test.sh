@@ -6,11 +6,11 @@
 #        sudo image/smoke-test.sh --self-test    (checks the cleanup guard; needs no image)
 set -uo pipefail
 
-# Root filesystem budget in MiB used (df), a little above the size reached when it was
+# Root filesystem budget in MiB used (df), 5% above the 500 MiB reached when it was
 # set, so the image can't grow unnoticed. Raising it is a deliberate change: do it in
 # its own commit and record what grew, and why, in docs/baselines.md. The design
 # target is 600 MB, 572 MiB (docs/firmware-image.md).
-root_used_limit_mib=600
+root_used_limit_mib=525
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
 # can't make cleanup itself fail.

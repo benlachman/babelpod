@@ -41,8 +41,8 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - `airspin-seed-config` (run as the `babelpod` user before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
 - No SSH server. The `pi` account that rpi-image-gen always creates is locked (no password, no sudo, shell `/usr/sbin/nologin`). No console autologin is configured, the serial console is removed from the kernel command line, and `serial-getty@` is masked. The smoke test asserts each.
 - Wi-Fi regulatory country `US` (`ieee80211.regdom` in `config/airspin.yaml`, written by rpi-image-gen to `/etc/modprobe.d/cfg80211_regdomain.conf`, and `cfg80211.ieee80211_regdom=US` on the kernel command line). Without a country the kernel uses the restrictive world domain, which would break the setup network. The image saves no rfkill state, so Wi-Fi is not blocked. Units sold elsewhere will need a country decision.
-- `make` stays installed (something in the base depends on it); gcc and g++ are gone.
-- Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
+- Root filesystem: 500 MiB used. The smoke test fails above 525 MiB; `docs/baselines.md` lists what was removed to get there and how to raise the limit. No `rpi-eeprom` (the Zero 2 W has no EEPROM), `raspi-utils` (`vcgencmd`, `dtoverlay`), console keyboard and font setup, perl (except the essential `perl-base`), binutils or `make`.
+- Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages or Debian changelogs, no compilers (they are installed for the build and autoremoved), and no TypeScript sources, type declarations or source maps in `node_modules`.
 
 ## Service sandbox
 

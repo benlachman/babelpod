@@ -48,15 +48,15 @@ Measured in CI by `image/smoke-test.sh`: `df` "used" on the built image's root p
 | | Root used | Image build |
 |---|---|---|
 | Before trimming (master at `2aa771f`) | 779 MiB (817 MB) | [run 50835059120](https://github.com/benlachman/babelpod/actions/runs/50835059120) |
-| After trimming (PR #91) | AFTER_MIB MiB (AFTER_MB MB) | [run AFTER_RUN](https://github.com/benlachman/babelpod/actions/runs/AFTER_RUN) |
+| After trimming (PR #91) | 500 MiB (524 MB) | [run 50846049393](https://github.com/benlachman/babelpod/actions/runs/50846049393) |
 
-The smoke test fails above **LIMIT_MIB MiB** (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
+The smoke test fails above **525 MiB** (550 MB, 5% above what PR #91 reached) (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
 
 What PR #91 removed, so a tool missing later can be traced back here:
 
 - **Purged packages** (hook in `image/layer/airspin.yaml`): `rpi-eeprom` (bootloader EEPROM images and updater for the Pi 4 and 5; the Zero 2 W has no EEPROM, 60 MiB), `raspinfo`, `console-setup`, `keyboard-configuration`, `kbd`, `xkb-data`.
 - **Removed with them by autoremove**, because nothing else needed them: `console-setup-linux`, `device-tree-compiler`, `kms++-utils`, `libdrm-common`, `libdrm2`, `libdtovl0`, `libfdt1`, `libfmt10`, `libgpiolib0`, `libkms++0`, `libncurses6`, `libpci3`, `libusb-1.0-0`, `pci.ids`, `pciutils`, `python3-pycryptodome`, `raspi-utils`, `raspi-utils-core`, `raspi-utils-dt`, `raspi-utils-eeprom`, `raspi-utils-otp` (these provide `vcgencmd`, `dtoverlay`, `pinctrl`, `rpi-otp-private-key` and friends), `usbutils` (`lsusb`).
-- **Removed by a second autoremove that ignores recommends** (nothing depends on them): RECOMMENDS_LIST.
+- **Removed by a second autoremove that does not count recommends or suggests** (nothing depends on them): `binutils`, `binutils-aarch64-linux-gnu`, `binutils-common`, `libbinutils`, `libctf-nobfd0`, `libctf0`, `libgprofng0`, `libsframe1`, `perl`, `libperl5.40`, `perl-modules-5.40`, `liblocale-gettext-perl`, `libgdbm-compat4t64`, `libgdbm6t64`, `make`. `perl-base` (essential) stays.
 - **Deleted paths:** `/usr/share/man/*`; `/usr/share/doc/**/changelog*` (copyright files stay); under `/opt/babelpod/node_modules`, every `*.ts`, `*.cts`, `*.mts` (TypeScript sources and type declarations) and `*.map` (source maps). These were about 110 MiB on disk, mostly as thousands of small matter.js files. The smoke test imports matter.js the way `lib/plugController.js` does to show it still loads.
 
 What remains large, and why it stays: the Node binary (118 MiB, `/usr/local/bin/node`), matter.js (most of the 58 MiB of `node_modules`; it ships both CommonJS and ES module builds and BabelPod imports only the ES one, but nothing exercises a commissioning in CI, so the CommonJS copy stays), shared libraries (119 MiB), the kernel and its modules (36 MiB, plus 25 MiB in `/boot`), `raspi-firmware` (22 MiB), Python 3 (about 30 MiB; NetworkManager depends on netplan, which is Python), and `firmware-brcm80211` (the Zero 2 W's Wi-Fi firmware, kept whole).
