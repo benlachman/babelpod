@@ -684,6 +684,30 @@ describe('Socket.IO API Contract', () => {
       expect((await setConfig({ defaultInputId: null })).defaultInputId).toBeNull();
     });
 
+    test('setConfig rejects allowedHosts with too many entries, long names or odd characters', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+      const goodPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: ['music.example.home', '[::1]:3000'] });
+      expect((await goodPromise).allowedHosts).toEqual(['music.example.home', '::1']);
+
+      const invalidLists = [
+        Array.from({ length: 33 }, (_, index) => `h${index}.home`),
+        ['a'.repeat(254)],
+        ['bad host'],
+        ['a/b.home']
+      ];
+      for (const invalid of invalidLists) {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', { allowedHosts: invalid });
+        const config = await configPromise;
+        expect(config.allowedHosts).toEqual(['music.example.home', '::1']);
+      }
+      const resetPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { allowedHosts: [] });
+      await resetPromise;
+    });
+
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
       await waitForEvent(client, 'state');

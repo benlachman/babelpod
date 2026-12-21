@@ -161,3 +161,23 @@ describe('allowedHostsFromConfigFile', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('normalizeAllowedHosts limits and characters', () => {
+  test('accepts at most 32 entries', () => {
+    expect(normalizeAllowedHosts(Array.from({ length: 32 }, (_, index) => `host${index}.home`))).toHaveLength(32);
+    expect(normalizeAllowedHosts(Array.from({ length: 33 }, (_, index) => `host${index}.home`))).toBeNull();
+  });
+
+  test('accepts names of at most 253 characters', () => {
+    expect(normalizeAllowedHosts(['a'.repeat(253)])).toEqual(['a'.repeat(253)]);
+    expect(normalizeAllowedHosts(['a'.repeat(254)])).toBeNull();
+  });
+
+  test('accepts hostnames, IPv4 and IPv6 literals; rejects other characters', () => {
+    expect(normalizeAllowedHosts(['music-1.home', '192.168.1.5:3000', '[fe80::1]:3000', '[::1]']))
+      .toEqual(['music-1.home', '192.168.1.5', 'fe80::1', '::1']);
+    for (const bad of ['bad host', 'a/b', 'a_b.home', 'ex@mple.com', 'http://x.home', 'münchen.home', '*.home']) {
+      expect(normalizeAllowedHosts([bad])).toBeNull();
+    }
+  });
+});

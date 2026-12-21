@@ -34,8 +34,10 @@ async function loadedConfigFor(fileContents) {
     });
     const finish = (error, config) => {
       serverProcess.kill('SIGKILL');
+      const configPath = path.join(dataDirectory, 'babelpod.config.json');
+      const fileAfterStart = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
       fs.rmSync(dataDirectory, { recursive: true, force: true });
-      error ? reject(error) : resolve({ ...config, standardError });
+      error ? reject(error) : resolve({ ...config, standardError, fileAfterStart });
     };
     serverProcess.stdout.on('data', data => {
       if (!data.toString().includes('Babelpod listening')) return;
@@ -109,5 +111,19 @@ describe('config loading validation', () => {
     const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -70, autoOffNoiseFloorDb: -80 });
     expect(config.autoOffSilenceThresholdDb).toBe(-70);
     expect(config.autoOffNoiseFloorDb).toBe(-80);
+  });
+
+  test('rejected values fall back in memory only: the file is not rewritten at startup', async () => {
+    const fileContents = {
+      unitId: '0123456789abcdef', displayName: 'x'.repeat(65), defaultVolume: 500,
+      autoOffNoiseFloorDb: -10, allowedHosts: ['bad host!']
+    };
+    const config = await loadedConfigFor(fileContents);
+    expect(config.defaultVolume).toBe(50);
+    expect(config.displayName).not.toBe('x'.repeat(65));
+    expect(config.allowedHosts).toEqual([]);
+    expect(config.standardError).toContain('Ignoring invalid defaultVolume in config file (500)');
+    expect(config.standardError).toContain('Ignoring invalid allowedHosts in config file');
+    expect(config.fileAfterStart).toBe(JSON.stringify(fileContents));
   });
 });

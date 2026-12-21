@@ -149,7 +149,8 @@ function loadConfig() {
       }
     }
     config = { ...DEFAULT_CONFIG, ...clean };
-    configHadDisplayName = 'displayName' in clean;
+    // Even a rejected name counts: the file keeps what the user wrote until their next save
+    configHadDisplayName = 'displayName' in parsed;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     logRedacted(log, "Loaded config:", config);
   } catch (error) {

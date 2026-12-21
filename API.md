@@ -283,7 +283,7 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 | `defaultOutputVolumes` | object of `{ outputId: number }`; entries are rounded and clamped to 0–100, malformed entries dropped |
 | `autoconnectEnabled` | boolean |
 | `autoconnectThreshold` | number, greater than 0 and at most 1 (linear RMS) |
-| `allowedHosts` | array of strings; anything else is ignored; entries are trimmed and lowercased |
+| `allowedHosts` | array of at most 32 strings, each at most 253 characters of letters, digits, `-`, `.`, `:` and `[` `]` (IPv6 literals); entries are trimmed, lowercased, ports stripped, blanks dropped; any invalid entry ignores the whole value |
 | `autoOffEnabled` | boolean |
 | `autoOffSilenceMinutes` | integer, 1–240 |
 | `autoOffSilenceThresholdDb` | number, −90 to −20 dBFS |
@@ -292,6 +292,8 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 | `autoOffIdleMinutes` | integer, 15–240 |
 
 **Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load the same rule applies; a broken pair falls back to the defaults (−43 / −62) with a warning per key.
+
+**Behavior change on load.** Every rule in this table also applies when `babelpod.config.json` loads (previously only some auto-off keys were checked). An invalid value falls back to its default **in memory only**, with one warning per key; the file is not rewritten because of it and changes only when a client next saves settings. A rejected `setConfig` value is silently ignored (no error event); clients should enforce these ranges.
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 
