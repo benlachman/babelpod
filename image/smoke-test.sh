@@ -20,6 +20,9 @@ removed_tool_allowlist='
 /usr/sbin/alsa-info diagnostics script; runs lspci and lsusb only if they are installed
 /usr/lib/modules/*/dtb/overlays/README documentation of overlay parameters, not a call
 /usr/lib/ssl/misc/tsget.pl the OpenSSL sample timestamp client (needs Getopt::Std); nothing on the unit runs it
+/usr/lib/aarch64-linux-gnu/perl-base/Getopt/Long.pm perl-base itself; loads Pod::Usage only inside HelpMessage
+/usr/sbin/adduser loads Encode and I18N::Langinfo in eval and falls back to US-ASCII (adduser 3.152)
+/usr/sbin/deluser same, and File::Find only for --remove-home/--remove-all-files, which says to install perl
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
