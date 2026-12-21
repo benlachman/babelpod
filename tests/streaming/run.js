@@ -19,6 +19,7 @@
                                a RAOP-only speaker with AirPlay discovery would, so BabelPod's
                                RAOP path runs against a real RAOP receiver.
     STREAMING_CONTAINER        container name, for `docker logs` (sender identifiers)
+    STREAMING_REQUIRE_AUDIO    "0" if a run with no audio arriving is acceptable (default "1")
     STREAMING_SECONDS          how long to stream (default 60)
     STREAMING_OUTPUT_DIRECTORY where to write artifacts (default streaming-output/<label>)
 */
@@ -36,6 +37,9 @@ const receiverName = process.env.STREAMING_RECEIVER_NAME || 'BabelPodTestReceive
 const captureFifo = process.env.STREAMING_CAPTURE_FIFO;
 const containerName = process.env.STREAMING_CONTAINER;
 const advertiseAirplayPort = Number(process.env.STREAMING_ADVERTISE_AIRPLAY_PORT || 0);
+// STREAMING_REQUIRE_AUDIO=0 accepts a run where no audio arrives (AirPlay 2 against
+// shairport-sync, see README), but still checks any audio that does arrive
+const requireAudio = process.env.STREAMING_REQUIRE_AUDIO !== '0';
 const streamSeconds = Number(process.env.STREAMING_SECONDS || 60);
 const outputDirectory = path.resolve(process.env.STREAMING_OUTPUT_DIRECTORY || path.join('streaming-output', label));
 const serverPort = 3998;
@@ -48,8 +52,17 @@ const GAP_WINDOW_MILLISECONDS = 10;
 const GAP_THRESHOLD_DBFS = -50;
 const MAXIMUM_GAP_MILLISECONDS = 100;
 const STARTUP_ALLOWANCE_SECONDS = 15;
+const FIRST_AUDIO_TIMEOUT_SECONDS = 20;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+async function waitUntil(condition, timeoutMilliseconds) {
+  const deadline = Date.now() + timeoutMilliseconds;
+  while (Date.now() < deadline) {
+    if (condition()) return true;
+    await sleep(250);
+  }
+  return condition();
+}
 
 function waitForEvent(socket, event, predicate = () => true, timeoutMilliseconds = 60000) {
   return new Promise((resolve, reject) => {
@@ -92,21 +105,30 @@ function startCapture(fifoPath, rawPath) {
   };
 }
 
-// Sender-identifying headers and IDs as the receiver logged them
-const IDENTIFIER_PATTERN = /user-agent|dacp-id|active-remote|x-apple-[a-z-]*|client-name|client-instance|device-?id|session-?uuid|sessionid|model|osbuild|protocolversion|sourceversion/i;
+// Sender identifiers as shairport-sync logs them (log_verbosity 3): the RTSP
+// request headers that name the sender, and the AirPlay 2 SETUP plist keys
+const IDENTIFYING_HEADERS = /^(User-Agent|DACP-ID|Active-Remote|Client-Instance|X-Apple-[\w-]+)$/i;
+const IDENTIFYING_PLIST_KEYS = /^(deviceID|sessionUUID|name|model|macAddress|osName|osVersion|osBuildVersion|sourceVersion)$/;
 function dockerLogs() {
   const result = spawnSync('docker', ['logs', containerName], { encoding: 'utf8', maxBuffer: 1 << 28 });
   return `${result.stdout || ''}${result.stderr || ''}`;
 }
 function extractIdentifierLines(log) {
-  const seen = new Set();
-  for (const line of log.split('\n')) {
-    if (!IDENTIFIER_PATTERN.test(line)) continue;
-    // Drop the timestamp / thread prefix so repeated headers collapse
-    const text = line.replace(/^\s*[\d.]+\s*/, '').trim();
-    if (text) seen.add(text);
-  }
-  return [...seen];
+  const found = new Set();
+  const lines = log.split('\n');
+  lines.forEach((line, index) => {
+    const header = /Type: "([^"]+)", content: "([^"]*)"/.exec(line);
+    if (header && IDENTIFYING_HEADERS.test(header[1])) {
+      found.add(`${header[1]}: ${header[2]}`);
+      return;
+    }
+    const plistKey = /<key>([^<]+)<\/key>/.exec(line);
+    const plistValue = /<(?:string|integer)>([^<]*)<\/(?:string|integer)>/.exec(lines[index + 1] || '');
+    if (plistKey && plistValue && IDENTIFYING_PLIST_KEYS.test(plistKey[1])) {
+      found.add(`SETUP ${plistKey[1]}: ${plistValue[1]}`);
+    }
+  });
+  return [...found];
 }
 
 async function main() {
@@ -190,11 +212,14 @@ async function main() {
 
     socket.emit('setInput', { id: 'plughw:9,9' }); // served by the stand-in arecord
     await waitForEvent(socket, 'input', (payload) => payload.id === 'plughw:9,9', 10000);
-    socket.emit('setOutput', { ids: [`air:${receiverName}`] });
-    socket.emit('setVolume', { value: 100 }); // 0 dB attenuation at the receiver
+    // Full volume (0 dB at the receiver) has to be set before the output is
+    // selected: a setVolume sent while the session is still connecting is lost
+    socket.emit('setVolume', { value: 100 });
+    socket.emit('setOutput', { ids: [receiverId] });
 
     const streamStartedAt = Date.now();
-    await sleep(streamSeconds * 1000);
+    const audioArrived = await waitUntil(() => capture.totalBytes > 0, FIRST_AUDIO_TIMEOUT_SECONDS * 1000);
+    if (audioArrived || requireAudio) await sleep(streamSeconds * 1000);
     const bytesAtStop = capture.totalBytes;
     const streamStoppedAt = Date.now();
     socket.emit('setOutput', { ids: [] });
@@ -205,7 +230,7 @@ async function main() {
     const frameCount = Math.floor(pcm.length / audio.BYTES_PER_FRAME);
     const windowLevels = audio.windowLevels(pcm, GAP_WINDOW_MILLISECONDS);
     const firstAudibleWindow = windowLevels.findIndex((level) => level > GAP_THRESHOLD_DBFS);
-    check(firstAudibleWindow >= 0, 'no audible audio reached the receiver (capture is silent or empty)');
+    if (requireAudio) check(firstAudibleWindow >= 0, 'no audible audio reached the receiver (capture is silent or empty)');
 
     const identifiersLog = containerName ? dockerLogs() : '';
     const identifierLines = extractIdentifierLines(identifiersLog);
@@ -219,7 +244,13 @@ async function main() {
       discoveredReceiver: discovered,
       babelpodServerErrors: serverErrors,
       senderIdentifiers: identifierLines,
+      audioStreamed: audioArrived,
     };
+    if (!audioArrived && !requireAudio) {
+      summary.noAudioNote = 'no audio arrived; only the handshake was verified';
+      check(identifierLines.some((line) => line.startsWith('SETUP sessionUUID')),
+        'the AirPlay 2 handshake never reached SETUP at the receiver');
+    }
 
     if (firstAudibleWindow >= 0) {
       const activeStartFrame = Math.round(firstAudibleWindow * GAP_WINDOW_MILLISECONDS / 1000 * audio.SAMPLE_RATE);
