@@ -35,19 +35,19 @@ jobs:
             echo "::error::systemd-analyze verify reported problems"; echo "$unexpected"; exit 1
           fi
           echo "### Image unit" | tee -a "$GITHUB_STEP_SUMMARY"
-          systemd-analyze security --offline=true --no-pager --threshold=40 "$unit" | tee -a "$GITHUB_STEP_SUMMARY"
+          image/check-unit-security.sh "$unit" 4.0 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: The check fails on the unhardened home Pi unit (negative self-test)
         shell: bash
         run: |
           set -uo pipefail
-          # Same command, same pipe into tee, against the unhardened unit: must fail
-          systemd-analyze security --offline=true --no-pager --threshold=40 babelpod.service | tee /tmp/home-unit-score.txt
+          # Same script, same pipe into tee, against the unhardened unit: must fail
+          image/check-unit-security.sh babelpod.service 4.0 2>&1 | tee /tmp/home-unit-score.txt
           if [ "${PIPESTATUS[0]}" -eq 0 ]; then
             echo "::error::the threshold check passed an unhardened unit, so it does not enforce anything"; exit 1
           fi
           echo "### Home Pi unit (unchanged, for comparison)" >> "$GITHUB_STEP_SUMMARY"
-          tail -1 /tmp/home-unit-score.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          grep 'Overall exposure' /tmp/home-unit-score.txt | tee -a "$GITHUB_STEP_SUMMARY"
           echo "ok: the unhardened unit is rejected"
 
   build:
