@@ -162,7 +162,7 @@ describe('config loading validation', () => {
     expect(config.autoOffEnabled).toBe(true);
     expect(config.defaultVolume).toBe(65);
     expect(config.autoconnectThreshold).toBe(0.002);
-    expect(config.autoOffSilenceMinutes).toBe(240);
+    expect(config.autoOffSilenceMinutes).toBe(999);
     expect(config.autoOffNoiseFloorDb).toBe(-70);
     expect(config.displayName).toBe('n'.repeat(64));
   });

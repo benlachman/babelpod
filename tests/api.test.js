@@ -635,8 +635,10 @@ describe('Socket.IO API Contract', () => {
       client = await connectClient();
       await becomeOwner(client);
       const received = collectEvents(client, ['serverError', 'status', 'config']);
+      const statusPromise = waitForEvent(client, 'status', 5000);
       client.emit('setConfig', { defaultVolume: 62, autoOffSilenceThresholdDb: -60, autoOffNoiseFloorDb: -58 });
-      await sleep(300);
+      await statusPromise;
+      await sleep(100);
       const errors = received.filter((event) => event.eventName === 'serverError');
       expect(errors).toHaveLength(1);
       expect(errors[0].data.message).toMatch(/^Not saved: Silence threshold must be .*; Noise floor must be .*\.$/);

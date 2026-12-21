@@ -24,12 +24,24 @@ describe('configFromFile', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  test('rounds and clamps silence minutes; falls back below 1', () => {
+  test('silence minutes: any finite positive value is kept as stored; 0, negative and non-numeric fall back', () => {
     const warn = jest.fn();
-    expect(configFromFile({ autoOffSilenceMinutes: 300.4 }, defaults, warn)).toEqual({ autoOffSilenceMinutes: 240 });
-    expect(configFromFile({ autoOffSilenceMinutes: '12.6' }, defaults, warn)).toEqual({ autoOffSilenceMinutes: 13 });
-    expect(configFromFile({ autoOffSilenceMinutes: 0 }, defaults, warn)).toEqual({});
-    expect(warn).toHaveBeenCalledTimes(1);
+    for (const [stored, expected] of [[0.5, 0.5], [1.5, 1.5], [300, 300], ['12.6', 12.6]]) {
+      expect(configFromFile({ autoOffSilenceMinutes: stored }, defaults, warn)).toEqual({ autoOffSilenceMinutes: expected });
+    }
+    expect(warn).not.toHaveBeenCalled();
+    for (const stored of [0, -5, 'abc']) {
+      expect(configFromFile({ autoOffSilenceMinutes: stored }, defaults, warn)).toEqual({});
+    }
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
+
+  test('display name is truncated by code point, never splitting a surrogate pair', () => {
+    const emojiAtBoundary = `${'a'.repeat(63)}😀tail`;
+    const { displayName } = configFromFile({ displayName: emojiAtBoundary }, defaults, jest.fn());
+    expect(displayName).toBe(`${'a'.repeat(63)}😀`);
+    expect(Array.from(displayName)).toHaveLength(64);
+    expect(configFromFile({ displayName: '😀'.repeat(64) }, defaults, jest.fn()).displayName).toBe('😀'.repeat(64));
   });
 
   test('autoconnectThreshold 0 reads as 0.002, as it did before; display name is truncated', () => {
