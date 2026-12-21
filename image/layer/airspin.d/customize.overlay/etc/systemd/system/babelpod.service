@@ -17,6 +17,8 @@ Environment=NODE_ENV=production
 Environment=LOG_LEVEL=info
 # Persistent state lives in /data (a separate partition in a later change)
 Environment=BABELPOD_DATA_DIR=/data
+# Host reboot is unsupported here (no sudo; NoNewPrivileges forbids it). Empty = off.
+Environment=BABEL_REBOOT_COMMAND=
 
 # network-online.target is reached before Wi-Fi associates, and mDNS discovery
 # started without an address never recovers on its own. Wait up to 60s for a

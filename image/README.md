@@ -1,5 +1,7 @@
 # AirSpin firmware image
 
+> **No image goes to any user before the QEMU boot test passes.**
+>
 > **Status: never booted, not for end users.** CI only builds the image and checks it by loop-mounting the root filesystem (files, units, users, kernel command line). Nobody has booted it on a Pi Zero 2 W or under QEMU yet, so it may not start, join Wi-Fi or play audio. Don't flash it for anything but development.
 
 Builds a flashable Raspberry Pi Zero 2 W image that runs BabelPod. The design is in `docs/firmware-image.md` (on the `docs/claude_local_firmware-image` branch). This is the first slice: a bootable system with BabelPod installed. A/B updates, provisioning and the rest come later.
@@ -48,7 +50,7 @@ The image's `babelpod.service` sets `NoNewPrivileges`, an empty capability set, 
 
 Left off on purpose: `MemoryDenyWriteExecute` (V8's JIT needs writable+executable memory), `RestrictRealtime` (the unit uses realtime I/O scheduling), `PrivateDevices` and `ProcSubset=pid` (ALSA devices and `/proc/asound`). **Not verified on a real boot with audio.** The repository's top-level `babelpod.service` (the home Pi) is unchanged.
 
-**Host reboot:** the app's default reboot command is `sudo -n systemctl reboot`. The image has no sudo rule for `babelpod`, so it did not work before, and `NoNewPrivileges` rules sudo out for good. The image needs another route (a polkit rule or a root-owned path unit) before the settings screen's reboot works.
+**Host reboot:** the app's default reboot command is `sudo -n systemctl reboot`, which cannot work here (no sudo rule for `babelpod`, and `NoNewPrivileges` rules sudo out). The image unit sets `BABEL_REBOOT_COMMAND=` (empty), so the server leaves `canRebootHost` out of `state` and ignores `rebootHost` (see `API.md`). A working reboot through a polkit rule is a later item.
 
 ## Known gaps in this slice
 
