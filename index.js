@@ -20,10 +20,13 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
+const { createDebouncedSave } = require('./lib/debouncedSave');
+const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
+const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
 // =======================
 // 1a) Log level
@@ -49,6 +52,9 @@ const DEFAULT_CONFIG = {
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
+  // Software gain on the capture stream, 0 to +42 dB (line-level sources
+  // measure ~-55 dB and need ~42 dB). Applied after silence/autoconnect detection.
+  inputGainDb: DEFAULT_INPUT_GAIN_DB,
   // Per-default-speaker volumes ({ outputId: 0-100 }). When autoconnect brings
   // up the default speakers, each comes up at its own level here (falling back
   // to defaultVolume), so the default setup keeps its balance. AirPlay only.
@@ -57,6 +63,9 @@ const DEFAULT_CONFIG = {
   // AirPlay 2 path instead of legacy RAOP. Required for HomePods / Apple TVs
   // on OS 27+, which silently drop RAOP audio. Set false to force RAOP.
   airplay2Enabled: true,
+  // Extra Host names the server answers to, e.g. a custom DNS name. IP
+  // addresses, localhost and this box's own name are always allowed.
+  allowedHosts: [],
   autoconnectEnabled: false,
   autoconnectThreshold: 0.01,
   // Turntable smart plug (Matter). Commission once by putting the plug in
@@ -86,6 +95,7 @@ function loadConfig() {
       if (key in parsed) clean[key] = parsed[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
+    config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     console.log("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -135,7 +145,27 @@ try {
 // =======================
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+// Reject requests whose Host isn't ours (DNS rebinding) or whose Origin is a
+// different site (cross-site WebSocket hijacking). See lib/requestOrigin.js.
+const logOriginDenial = createRateLimitedLogger((reason) => log.warn(`Denied request: ${reason}`));
+function isRequestAllowed(request) {
+  const decision = checkRequestOrigin({
+    hostHeader: request.headers.host,
+    originHeader: request.headers.origin,
+    hostname: hostname(),
+    allowedHosts: config.allowedHosts
+  });
+  if (!decision.allowed) logOriginDenial(decision.category, decision.reason);
+  return decision.allowed;
+}
+app.use((request, response, next) => {
+  if (isRequestAllowed(request)) return next();
+  response.status(403).type('text/plain').send(DENIED_HOST_MESSAGE);
+});
+const io = new Server(server, {
+  allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+});
 
 // =======================
 // 3) Global AirTunes & local processes
@@ -605,6 +635,25 @@ startTurntablePlug();
 // 5) Main audio duplicator
 // =======================
 const duplicator = new stream.PassThrough({ highWaterMark: 65536 });
+
+// Software input gain sits between the RMS monitor and the duplicator, so
+// autoconnect and silence auto-off keep measuring the raw line (their dBFS
+// thresholds are calibrated on it), while every output hears the boosted audio.
+// The meter (`inputLevel`) reads the signal after gain and only runs while a
+// client is connected.
+const inputGainStage = new InputGainTransform({
+  onLevel: (level) => io.emit('inputLevel', level),
+  shouldMeasureLevel: () => io.engine.clientsCount > 0
+});
+// A hand-edited config may hold anything; fall back to unity gain
+config.inputGainDb = Number.isFinite(config.inputGainDb) ? normalizeInputGainDb(config.inputGainDb) : DEFAULT_INPUT_GAIN_DB;
+inputGainStage.setGainDb(config.inputGainDb, { immediate: true });
+inputGainStage.pipe(duplicator);
+
+// A slider drag sends many setInputGain events: apply and broadcast each one,
+// but write the config file only once the value has settled.
+const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {
   console.error("AirTunes piping error:", e);
@@ -631,7 +680,7 @@ function FromVoid() {
 }
 FromVoid.prototype._read = function () { };
 let inputStream = new FromVoid();
-rmsMonitor.pipe(duplicator);
+rmsMonitor.pipe(inputGainStage);
 inputStream.pipe(rmsMonitor);
 
 // Clean up current input, stop processes
@@ -642,7 +691,8 @@ function cleanupCurrentInput() {
       inputStream = null;
     }
     if (rmsMonitor) {
-      rmsMonitor.unpipe(duplicator);
+      rmsMonitor.unpipe(inputGainStage);
+      inputGainStage.resetStream();
       rmsMonitor.removeAllListeners('rms');
     }
     if (arecordInstance) {
@@ -684,7 +734,7 @@ function startArecordForDevice(devId, isRetry = false) {
     });
     rmsMonitor = new RmsMonitorTransform();
     wireRmsMonitor();
-    rmsMonitor.pipe(duplicator);
+    rmsMonitor.pipe(inputGainStage);
     inputStream.pipe(rmsMonitor);
 
     setupArecordHandlers(devId, generation);
@@ -834,7 +884,8 @@ function buildStatePayload() {
     selectedOutputs,
     volume: computeGroupVolume(),
     config: publicConfig(),
-    autoconnectState: autoconnectState.state
+    autoconnectState: autoconnectState.state,
+    inputGainDb: config.inputGainDb
   };
   // Capability signaling: present only when a plug is commissioned — clients
   // show the turntable power control based on this field's presence
@@ -1286,7 +1337,7 @@ io.on('connection', socket => {
         inputStream = new FromVoid();
         rmsMonitor = new RmsMonitorTransform();
         wireRmsMonitor();
-        rmsMonitor.pipe(duplicator);
+        rmsMonitor.pipe(inputGainStage);
         inputStream.pipe(rmsMonitor);
         io.emit('input', { id: currentInput });
         io.emit('status', { message: `Input switched to ${currentInput}` });
@@ -1401,6 +1452,17 @@ io.on('connection', socket => {
     }
   });
 
+  socket.on('setInputGain', (data) => {
+    const db = data?.db;
+    if (typeof db !== 'number' || !Number.isFinite(db)) return;
+    if (socket.id !== sessionOwner) return;
+    const inputGainDb = normalizeInputGainDb(db);
+    inputGainStage.setGainDb(inputGainDb);
+    config.inputGainDb = inputGainDb; // state reflects it before the file is written
+    inputGainSave.schedule(inputGainDb);
+    io.emit('inputGain', { db: inputGainDb });
+  });
+
   socket.on('setConfig', (data) => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
@@ -1411,7 +1473,7 @@ io.on('connection', socket => {
     // Only allow known fields
     const allowedFields = [
       'displayName', 'defaultInputId', 'defaultOutputIds', 'defaultVolume', 'defaultOutputVolumes',
-      'autoconnectEnabled', 'autoconnectThreshold',
+      'autoconnectEnabled', 'autoconnectThreshold', 'allowedHosts',
       'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes'
     ];
     const filtered = {};
@@ -1421,6 +1483,16 @@ io.on('connection', socket => {
     // Sanitize the per-default-speaker volume map (clamp/round, drop malformed)
     if ('defaultOutputVolumes' in filtered) {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
+    }
+
+    // allowedHosts must be an array of strings; ignore anything else
+    if ('allowedHosts' in filtered) {
+      const allowedHosts = normalizeAllowedHosts(filtered.allowedHosts);
+      if (allowedHosts === null) {
+        delete filtered.allowedHosts;
+      } else {
+        filtered.allowedHosts = allowedHosts;
+      }
     }
 
     saveConfig(filtered);
@@ -1532,6 +1604,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown
 function shutdownGracefully() {
   console.log("\nShutting down gracefully...");
+  inputGainSave.flush();
   cleanupCurrentInput();
   activeLocalOutputs.forEach(o => {
     try {
