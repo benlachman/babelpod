@@ -1244,6 +1244,9 @@
       // the inputs' own min/max.
       const MINIMUM_DEAD_BAND_DB = 3;
 
+      // Shown to people with a real minus sign, as the server's messages do
+      const formatSettingsNumber = (number) => String(number).replace("-", "\u2212");
+
       function readSettingsNumber(elementId, name, fallback, problems) {
         const input = document.getElementById(elementId);
         if (input.value === "") return fallback; // empty keeps the current value
@@ -1251,7 +1254,7 @@
         const minimum = Number(input.min);
         const maximum = Number(input.max);
         if (!Number.isFinite(number) || number < minimum || number > maximum) {
-          problems.push({ elementId, message: `${name} must be from ${minimum} to ${maximum}.` });
+          problems.push({ elementId, message: `${name} must be from ${formatSettingsNumber(minimum)} to ${formatSettingsNumber(maximum)}.` });
           return fallback;
         }
         return number;

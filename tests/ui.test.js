@@ -450,8 +450,8 @@ describe('Web UI — settings ranges match the server', () => {
   });
 
   test.each([
-    ['settingsAutoOffThresholdDb', '-19', 'Silence threshold must be from -90 to -20.'],
-    ['settingsAutoOffNoiseFloorDb', '-29', 'Noise floor must be from -90 to -30.'],
+    ['settingsAutoOffThresholdDb', '-19', 'Silence threshold must be from \u221290 to \u221220.'],
+    ['settingsAutoOffNoiseFloorDb', '-29', 'Noise floor must be from \u221290 to \u221230.'],
     ['settingsAutoOffMinutes', '0', 'Silence minutes must be from 1 to 240.'],
     ['settingsAutoOffMinutes', '241', 'Silence minutes must be from 1 to 240.'],
     ['settingsAutoOffIdleMinutes', '14', 'Idle minutes must be from 15 to 240.'],
