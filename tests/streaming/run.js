@@ -59,14 +59,16 @@ function waitForEvent(socket, event, predicate = () => true, timeoutMilliseconds
   });
 }
 
-// Each chunk of decoded audio is stamped with its arrival time.
+// Each chunk of decoded audio is stamped with its arrival time. A child shell
+// opens the FIFO read-write (which never blocks, and keeps the FIFO from
+// reporting end-of-file between writers) and copies it to us; a child, because
+// a read blocked on a FIFO inside this process would keep it from exiting.
 function startCapture(fifoPath, rawPath) {
   const rawDescriptor = fs.openSync(rawPath, 'w');
   const arrivals = [];
   let totalBytes = 0;
-  // Read-write open of a FIFO never blocks, and keeps the FIFO from reporting end-of-file
-  const stream = fs.createReadStream(fifoPath, { flags: 'r+' });
-  stream.on('data', (chunk) => {
+  const reader = spawn('sh', ['-c', 'exec 3<>"$0"; exec cat <&3', fifoPath], { stdio: ['ignore', 'pipe', 'inherit'] });
+  reader.stdout.on('data', (chunk) => {
     fs.writeSync(rawDescriptor, chunk);
     totalBytes += chunk.length;
     arrivals.push({ atMilliseconds: Date.now(), bytes: chunk.length });
@@ -75,7 +77,8 @@ function startCapture(fifoPath, rawPath) {
     get totalBytes() { return totalBytes; },
     arrivals,
     stop() {
-      stream.destroy();
+      reader.kill('SIGKILL');
+      reader.stdout.removeAllListeners('data');
       fs.closeSync(rawDescriptor);
     },
   };
@@ -132,7 +135,7 @@ async function main() {
     pipe.on('data', (data) => { serverLogText += data; serverLog.write(data); });
   }
 
-  const socket = connectSocket(`http://localhost:${serverPort}`, { transports: ['websocket'], reconnection: false });
+  const socket = connectSocket(`http://localhost:${serverPort}`, { transports: ['websocket'], reconnectionDelay: 500, reconnectionDelayMax: 1000 });
   const serverErrors = [];
   socket.on('serverError', (payload) => serverErrors.push(payload.message));
 
@@ -154,7 +157,6 @@ async function main() {
     });
     await new Promise((resolve, reject) => {
       socket.once('connect', resolve);
-      socket.once('connect_error', reject);
       setTimeout(() => reject(new Error('Timed out connecting to BabelPod')), 30000);
     });
     const discovered = await discoveredPromise;

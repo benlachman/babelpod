@@ -71,6 +71,7 @@ jobs:
           sleep 5
           docker logs receiver
       - name: Stream to the receiver and check the audio
+        timeout-minutes: 5
         env:
           STREAMING_LABEL: ${{ matrix.label }}
           STREAMING_EXPECT_AIRPLAY2: ${{ matrix.expect_airplay2 }}
