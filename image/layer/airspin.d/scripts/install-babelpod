@@ -47,6 +47,9 @@ chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm install --omit=dev --
 # for `npm install-scripts approve`) needs its install script to put its native
 # addon in place. Run that one package's install script explicitly (not --all,
 # and not node-pty's). Its script tries the prebuilt addon, then compiles.
+# Node 24's headers need C++20 but the fork's binding.gyp pins C++17. Patch the
+# installed copy until the fork's Node 24 release (F2 item 2) fixes it upstream.
+sed -i 's/-std=c++17/-std=c++20/' "$rootfs/opt/babelpod/node_modules/airtunes2/binding.gyp"
 chroot "$rootfs" sh -c 'cd /opt/babelpod/node_modules/airtunes2 && HOME=/root npm run install'
 test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node"
 

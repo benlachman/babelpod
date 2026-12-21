@@ -40,7 +40,7 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 
 ## Known gaps in this slice
 
-- **Native addon:** the airtunes2 release tarball may carry a prebuilt addon for Node 20 only. If so, `npm install` compiles it with `node-gyp` during the image build (that is why `g++`, `make` and `python3` are installed temporarily). The fork's `pack-release` should be rebuilt for Node 24.
+- **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
 - **`BABELPOD_DATA_DIR` is not read by BabelPod yet.** Until it is, BabelPod writes `babelpod.config.json` and `.matter-storage` beside `index.js`, so `/opt/babelpod` itself is owned by the service user.
 - **No lockfile:** `package-lock.json` is gitignored, so dependency versions follow the ranges in `package.json`.
 - Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
