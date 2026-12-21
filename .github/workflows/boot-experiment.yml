@@ -35,6 +35,13 @@ jobs:
             echo "serial bytes: $(stat -c %s serial.log)"; tr -d '\r' < serial.log | strings | head -${LINES_TO_SHOW:-60}; tr -d '\r' < serial.log | strings | tail -15
           }
           base="root=/dev/mmcblk0p2 rootwait fsck.repair=no cfg80211.ieee80211_regdom=US"
-          try "zero2w + earlycon" bcm2710-rpi-zero-2-w.dtb "" "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $base"
-          try "3b + console" bcm2710-rpi-3-b.dtb "" "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 dwc_otg.lpm_enable=0 $base"
-          try "3b-plus + initrd" bcm2710-rpi-3-b-plus.dtb "-initrd files/initramfs8" "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 dwc_otg.lpm_enable=0 $base"
+          rm -f serial.log
+          timeout 1000 qemu-system-aarch64 -M raspi3b -m 1G -smp 4 -display none -monitor none -no-reboot \
+            -kernel files/kernel8.img -dtb files/bcm2710-rpi-zero-2-w.dtb -snapshot \
+            -append "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $base" -drive file=disk.img,format=raw,if=sd -serial file:serial.log || true
+          tr -d '\r' < serial.log | strings | tail -80
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: serial
+          path: serial.log
