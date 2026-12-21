@@ -1,5 +1,3 @@
-const http = require('http');
-const { Server } = require('socket.io');
 const { io: ioClient } = require('socket.io-client');
 const path = require('path');
 
@@ -80,11 +78,14 @@ afterAll((done) => {
   fs.rmSync(DATA_DIRECTORY, { recursive: true, force: true });
   if (client) client.disconnect();
   if (serverProcess) {
-    serverProcess.on('exit', () => done());
-    serverProcess.kill('SIGTERM');
-    setTimeout(() => {
+    const killTimer = setTimeout(() => {
       if (serverProcess && !serverProcess.killed) serverProcess.kill('SIGKILL');
     }, 2000);
+    serverProcess.on('exit', () => {
+      clearTimeout(killTimer);
+      done();
+    });
+    serverProcess.kill('SIGTERM');
   } else {
     done();
   }
