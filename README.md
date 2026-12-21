@@ -215,6 +215,10 @@ sudo systemctl start babelpod
 
 See [API.md](API.md) for the complete Socket.IO API reference (v1). This documents all events, payload shapes, session ownership, and echo detection — everything needed to build a new client.
 
+### Security
+
+The server refuses requests whose `Host` header isn't an IP address, `localhost`, or the box's own name (`<hostname>` or `<hostname>.local`), which defeats DNS rebinding. It also refuses requests whose `Origin` header (sent by browsers, not by native apps) points at a different site, which stops web pages from other sites from controlling the server. If you reach the server by a custom DNS name, add it to `allowedHosts` in `babelpod.config.json` (or via `setConfig`), for example `"allowedHosts": ["music.example.home"]`. Denials show up in the log as `Denied request: …`.
+
 ### Backlog & Roadmap
 
 See [BACKLOG.md](BACKLOG.md) for planned features and improvements, and [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for the prioritized codebase-health roadmap.

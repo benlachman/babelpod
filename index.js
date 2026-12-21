@@ -24,6 +24,7 @@ const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, b
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
+const { checkRequestOrigin, createRateLimitedLogger } = require('./lib/requestOrigin');
 
 // =======================
 // 1a) Log level
@@ -57,6 +58,9 @@ const DEFAULT_CONFIG = {
   // AirPlay 2 path instead of legacy RAOP. Required for HomePods / Apple TVs
   // on OS 27+, which silently drop RAOP audio. Set false to force RAOP.
   airplay2Enabled: true,
+  // Extra Host names the server answers to, e.g. a custom DNS name. IP
+  // addresses, localhost and this box's own name are always allowed.
+  allowedHosts: [],
   autoconnectEnabled: false,
   autoconnectThreshold: 0.01,
   // Turntable smart plug (Matter). Commission once by putting the plug in
@@ -135,7 +139,27 @@ try {
 // =======================
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+// Reject requests whose Host isn't ours (DNS rebinding) or whose Origin is a
+// different site (cross-site WebSocket hijacking). See lib/requestOrigin.js.
+const logOriginDenial = createRateLimitedLogger((reason) => log.warn(`Denied request: ${reason}`));
+function isRequestAllowed(request) {
+  const decision = checkRequestOrigin({
+    hostHeader: request.headers.host,
+    originHeader: request.headers.origin,
+    hostname: hostname(),
+    allowedHosts: config.allowedHosts
+  });
+  if (!decision.allowed) logOriginDenial(decision.reason);
+  return decision.allowed;
+}
+app.use((request, response, next) => {
+  if (isRequestAllowed(request)) return next();
+  response.status(403).type('text/plain').send('Forbidden');
+});
+const io = new Server(server, {
+  allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+});
 
 // =======================
 // 3) Global AirTunes & local processes
@@ -1411,7 +1435,7 @@ io.on('connection', socket => {
     // Only allow known fields
     const allowedFields = [
       'displayName', 'defaultInputId', 'defaultOutputIds', 'defaultVolume', 'defaultOutputVolumes',
-      'autoconnectEnabled', 'autoconnectThreshold',
+      'autoconnectEnabled', 'autoconnectThreshold', 'allowedHosts',
       'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes'
     ];
     const filtered = {};
@@ -1421,6 +1445,15 @@ io.on('connection', socket => {
     // Sanitize the per-default-speaker volume map (clamp/round, drop malformed)
     if ('defaultOutputVolumes' in filtered) {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
+    }
+
+    // allowedHosts must be an array of strings; ignore anything else
+    if ('allowedHosts' in filtered) {
+      if (Array.isArray(filtered.allowedHosts) && filtered.allowedHosts.every((host) => typeof host === 'string')) {
+        filtered.allowedHosts = filtered.allowedHosts.map((host) => host.trim().toLowerCase()).filter(Boolean);
+      } else {
+        delete filtered.allowedHosts;
+      }
     }
 
     saveConfig(filtered);
