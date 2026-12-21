@@ -1,4 +1,4 @@
-const { checkRequestOrigin, createRateLimitedLogger } = require('../lib/requestOrigin');
+const { allowedHostsFromConfigFile, checkRequestOrigin, createRateLimitedLogger, normalizeAllowedHosts } = require('../lib/requestOrigin');
 
 const boxHostname = 'airspin-1a2b';
 function check(hostHeader, originHeader, extra = {}) {
@@ -89,5 +89,75 @@ describe('createRateLimitedLogger', () => {
     currentTime = 61000;
     logReason('a');
     expect(lines).toEqual(['a', 'b', 'a']);
+  });
+
+  test('many distinct bad Hosts log once per category per interval', () => {
+    const lines = [];
+    let currentTime = 0;
+    const logDenial = createRateLimitedLogger((line) => lines.push(line), 60000, () => currentTime);
+    for (let index = 0; index < 1000; index++) {
+      const decision = check(`sub${index}.evil.example`, undefined);
+      logDenial(decision.category, decision.reason);
+      const mismatch = check('box.local', `http://x${index}.evil.example`);
+      logDenial(mismatch.category, mismatch.reason);
+    }
+    expect(lines).toHaveLength(2);
+    currentTime = 61000;
+    logDenial('host-not-allowed', 'again');
+    expect(lines).toHaveLength(3);
+  });
+
+  test('remembers a bounded number of categories', () => {
+    const lines = [];
+    const logDenial = createRateLimitedLogger((line) => lines.push(line), 60000, () => 0, 3);
+    for (let index = 0; index < 10; index++) logDenial(`category-${index}`);
+    expect(lines).toHaveLength(10);
+    logDenial('category-9');
+    expect(lines).toHaveLength(10);
+    logDenial('category-0'); // evicted, so logged again
+    expect(lines).toHaveLength(11);
+  });
+});
+
+describe('checkRequestOrigin categories', () => {
+  test.each([
+    [undefined, undefined, 'host-missing'],
+    ['evil.example', undefined, 'host-not-allowed'],
+    ['box.local', 'null', 'origin-null'],
+    ['box.local', 'not a url', 'origin-malformed'],
+    ['box.local', 'file://box.local', 'origin-not-http'],
+    ['box.local', 'http://other.example', 'origin-mismatch']
+  ])('Host %s Origin %s is %s', (hostHeader, originHeader, category) => {
+    expect(check(hostHeader, originHeader).category).toBe(category);
+  });
+
+  test('a malformed allowedHosts value does not throw', () => {
+    expect(check('evil.example', undefined, { allowedHosts: 'music.home' }).allowed).toBe(false);
+    expect(check('evil.example', undefined, { allowedHosts: { a: 1 } }).allowed).toBe(false);
+    expect(check('evil.example', undefined, { allowedHosts: [1, null] }).allowed).toBe(false);
+  });
+});
+
+describe('normalizeAllowedHosts', () => {
+  test('trims, lowercases, strips ports and drops blanks', () => {
+    expect(normalizeAllowedHosts([' Music.Home ', 'box.example:3000', ''])).toEqual(['music.home', 'box.example']);
+  });
+
+  test.each([['music.home'], [{ a: 1 }], [42], [null], [undefined], [['ok', 5]]])('rejects %p', (value) => {
+    expect(normalizeAllowedHosts(value)).toBeNull();
+  });
+});
+
+describe('allowedHostsFromConfigFile', () => {
+  test('keeps a valid list without warning', () => {
+    const warn = jest.fn();
+    expect(allowedHostsFromConfigFile(['Music.Home:3000'], warn)).toEqual(['music.home']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test.each([['music.home'], [{ a: 1 }], [[1, 2]], [42]])('falls back to [] with one warning for %p', (value) => {
+    const warn = jest.fn();
+    expect(allowedHostsFromConfigFile(value, warn)).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

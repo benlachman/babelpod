@@ -24,7 +24,7 @@ const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, b
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
-const { DENIED_HOST_MESSAGE, checkRequestOrigin, createRateLimitedLogger } = require('./lib/requestOrigin');
+const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
 // =======================
 // 1a) Log level
@@ -90,6 +90,7 @@ function loadConfig() {
       if (key in parsed) clean[key] = parsed[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
+    config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     console.log("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -150,7 +151,7 @@ function isRequestAllowed(request) {
     hostname: hostname(),
     allowedHosts: config.allowedHosts
   });
-  if (!decision.allowed) logOriginDenial(decision.reason);
+  if (!decision.allowed) logOriginDenial(decision.category, decision.reason);
   return decision.allowed;
 }
 app.use((request, response, next) => {
@@ -1449,10 +1450,11 @@ io.on('connection', socket => {
 
     // allowedHosts must be an array of strings; ignore anything else
     if ('allowedHosts' in filtered) {
-      if (Array.isArray(filtered.allowedHosts) && filtered.allowedHosts.every((host) => typeof host === 'string')) {
-        filtered.allowedHosts = filtered.allowedHosts.map((host) => host.trim().toLowerCase()).filter(Boolean);
-      } else {
+      const allowedHosts = normalizeAllowedHosts(filtered.allowedHosts);
+      if (allowedHosts === null) {
         delete filtered.allowedHosts;
+      } else {
+        filtered.allowedHosts = allowedHosts;
       }
     }
 
