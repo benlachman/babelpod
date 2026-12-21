@@ -737,3 +737,67 @@ describe('input stall (no readings arrive)', () => {
     expect(onTrigger).not.toHaveBeenCalled();
   });
 });
+
+describe('validAutoOffSettings', () => {
+  const { validAutoOffSettings } = require('../lib/turntable');
+
+  test('keeps valid values', () => {
+    expect(validAutoOffSettings({
+      autoOffIdleEnabled: true, autoOffIdleMinutes: 15, autoOffSilenceThresholdDb: -20
+    })).toEqual({ autoOffIdleEnabled: true, autoOffIdleMinutes: 15, autoOffSilenceThresholdDb: -20 });
+    expect(validAutoOffSettings({ autoOffIdleMinutes: 240, autoOffSilenceThresholdDb: -90 }))
+      .toEqual({ autoOffIdleMinutes: 240, autoOffSilenceThresholdDb: -90 });
+  });
+
+  test('drops non-boolean enabled flags, bad minutes and bad thresholds', () => {
+    expect(validAutoOffSettings({ autoOffIdleEnabled: 'false' })).toEqual({});
+    expect(validAutoOffSettings({ autoOffIdleEnabled: 1 })).toEqual({});
+    for (const minutes of [0, -30, 14, 241, 30.5, '30', null, NaN]) {
+      expect(validAutoOffSettings({ autoOffIdleMinutes: minutes })).toEqual({});
+    }
+    for (const threshold of [-19, 0, -91, -Infinity, NaN, '-40', null]) {
+      expect(validAutoOffSettings({ autoOffSilenceThresholdDb: threshold })).toEqual({});
+    }
+  });
+});
+
+describe('idleLimitShouldBeActive', () => {
+  const { idleLimitShouldBeActive } = require('../lib/turntable');
+
+  test('needs armed, enabled and a reachable plug', () => {
+    expect(idleLimitShouldBeActive({ armed: true, idleEnabled: true, plugReachable: true })).toBe(true);
+    expect(idleLimitShouldBeActive({ armed: false, idleEnabled: true, plugReachable: true })).toBe(false);
+    expect(idleLimitShouldBeActive({ armed: true, idleEnabled: false, plugReachable: true })).toBe(false);
+    expect(idleLimitShouldBeActive({ armed: true, idleEnabled: true, plugReachable: false })).toBe(false);
+  });
+});
+
+describe('createIdleAutoOffTrigger', () => {
+  const { createIdleAutoOffTrigger } = require('../lib/turntable');
+
+  function build({ commandSucceeded = true, stillOn = false } = {}) {
+    const announce = jest.fn();
+    const applyPower = jest.fn().mockResolvedValue(commandSucceeded);
+    const log = { info: jest.fn(), warn: jest.fn() };
+    const trigger = createIdleAutoOffTrigger({
+      getMinutes: () => 45, applyPower, isPlugOn: () => stillOn, announce, log
+    });
+    return { trigger, announce, applyPower, log };
+  }
+
+  test('powers off, announces, and resolves true', async () => {
+    const { trigger, announce, applyPower } = build();
+    expect(await trigger()).toBe(true);
+    expect(applyPower).toHaveBeenCalledWith(false);
+    expect(announce).toHaveBeenCalledWith('Turntable powered off after 45 min idle');
+  });
+
+  test('resolves false (retry) when the command fails or the plug stays on', async () => {
+    for (const options of [{ commandSucceeded: false }, { stillOn: true }]) {
+      const { trigger, announce, log } = build(options);
+      expect(await trigger()).toBe(false);
+      expect(announce).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalled();
+    }
+  });
+});

@@ -361,6 +361,21 @@ describe('Socket.IO API Contract', () => {
       expect(config.autoOffIdleMinutes).toBe(45);
     });
 
+    test('setConfig ignores a silence threshold outside -90..-20 dBFS', async () => {
+      client = await connectClient();
+      await waitForEvent(client, 'state');
+
+      const validConfigPromise = waitForEvent(client, 'config');
+      client.emit('setConfig', { autoOffSilenceThresholdDb: -50 });
+      expect((await validConfigPromise).autoOffSilenceThresholdDb).toBe(-50);
+
+      for (const invalidThreshold of [-19, 0, -91, '-40', null]) {
+        const configPromise = waitForEvent(client, 'config');
+        client.emit('setConfig', { autoOffSilenceThresholdDb: invalidThreshold });
+        expect((await configPromise).autoOffSilenceThresholdDb).toBe(-50);
+      }
+    });
+
     test('setConfig ignores out-of-range or non-integer idle settings', async () => {
       client = await connectClient();
       await waitForEvent(client, 'state');
@@ -369,7 +384,7 @@ describe('Socket.IO API Contract', () => {
       client.emit('setConfig', { autoOffIdleEnabled: false, autoOffIdleMinutes: 45 });
       await validConfigPromise;
 
-      for (const invalidMinutes of [14, 241, 30.5, '30', null]) {
+      for (const invalidMinutes of [0, -5, 14, 241, 30.5, '30', null]) {
         const configPromise = waitForEvent(client, 'config');
         client.emit('setConfig', { autoOffIdleMinutes: invalidMinutes, autoOffIdleEnabled: 'yes' });
         const config = await configPromise;

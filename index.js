@@ -21,7 +21,9 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
-const { SilenceAutoOff, IdleAutoOff } = require('./lib/turntable');
+const {
+  SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
+} = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 
@@ -42,7 +44,7 @@ log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 // =======================
 // 1b) Instance configuration
 // =======================
-const CONFIG_PATH = path.join(__dirname, 'babelpod.config.json');
+const CONFIG_PATH = process.env.BABEL_CONFIG_PATH || path.join(__dirname, 'babelpod.config.json');
 
 const DEFAULT_CONFIG = {
   displayName: hostname().replace('.local', ''),
@@ -89,6 +91,10 @@ function loadConfig() {
     const clean = {};
     for (const key of Object.keys(DEFAULT_CONFIG)) {
       if (key in parsed) clean[key] = parsed[key];
+    }
+    // Hand-edited values the server would reject over the socket fall back to defaults
+    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
+      if (key in clean && !(key in validAutoOffSettings(clean))) delete clean[key];
     }
     config = { ...DEFAULT_CONFIG, ...clean };
     console.log("Loaded config:", config);
@@ -486,7 +492,7 @@ const idleAutoOff = new IdleAutoOff({
   thresholdDb: config.autoOffSilenceThresholdDb,
   durationMs: config.autoOffIdleMinutes * 60 * 1000,
   maxGapMs: RMS_STALL_GAP_MS,
-  onTrigger: handleIdleAutoOffTrigger
+  onTrigger: () => handleIdleAutoOffTrigger()
 });
 
 function buildTurntablePowerPayload() {
@@ -517,7 +523,9 @@ function updateAutoOffArming() {
   });
   // The idle timer starts when the plug is first learned to be on (and
   // reachable), which at startup is when the plug connects.
-  const idleActive = armed && config.autoOffIdleEnabled && plugController.isReachable;
+  const idleActive = idleLimitShouldBeActive({
+    armed, idleEnabled: config.autoOffIdleEnabled, plugReachable: plugController?.isReachable
+  });
   if (idleActive !== idleAutoOff.active) log.info(`[auto-off] idle limit ${idleActive ? 'armed' : 'disarmed'}`);
   idleAutoOff.setActive(idleActive);
 }
@@ -536,17 +544,13 @@ async function handleAutoOffTrigger() {
   return true;
 }
 
-async function handleIdleAutoOffTrigger() {
-  const minutes = config.autoOffIdleMinutes;
-  log.info(`[auto-off] no signal above threshold for ${minutes} min — powering turntable off`);
-  const commandSucceeded = await applyTurntablePower(false);
-  if (!commandSucceeded || plugController?.isOn) {
-    log.warn('[auto-off] turntable is still on — will try again');
-    return false;
-  }
-  io.emit('status', { message: `Turntable powered off after ${minutes} min idle` });
-  return true;
-}
+const handleIdleAutoOffTrigger = createIdleAutoOffTrigger({
+  getMinutes: () => config.autoOffIdleMinutes,
+  applyPower: applyTurntablePower,
+  isPlugOn: () => plugController?.isOn,
+  announce: message => io.emit('status', { message }),
+  log
+});
 
 // Shared control core for turntable power. Socket.IO handlers gate on session
 // ownership before calling this; internal automation (silence auto-off) calls
@@ -1467,13 +1471,9 @@ io.on('connection', socket => {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
     }
 
-    // Idle limit settings: boolean and whole minutes 15-240; drop anything else
-    if ('autoOffIdleEnabled' in filtered && typeof filtered.autoOffIdleEnabled !== 'boolean') {
-      delete filtered.autoOffIdleEnabled;
-    }
-    if ('autoOffIdleMinutes' in filtered &&
-        !(Number.isInteger(filtered.autoOffIdleMinutes) && filtered.autoOffIdleMinutes >= 15 && filtered.autoOffIdleMinutes <= 240)) {
-      delete filtered.autoOffIdleMinutes;
+    // Idle limit and threshold settings: drop anything invalid, keep the previous value
+    for (const key of ['autoOffIdleEnabled', 'autoOffIdleMinutes', 'autoOffSilenceThresholdDb']) {
+      if (key in filtered && !(key in validAutoOffSettings(filtered))) delete filtered[key];
     }
 
     saveConfig(filtered);
