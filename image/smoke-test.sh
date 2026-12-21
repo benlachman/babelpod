@@ -107,9 +107,16 @@ mkdir "$mount_point"
 mount -o ro "${loop_device}p2" "$mount_point"
 mkdir "$boot_mount_point"
 mount -o ro "${loop_device}p1" "$boot_mount_point"
-echo "Root filesystem usage:"
-df -h "$mount_point" | tail -1
-du -sh "$mount_point" 2>/dev/null
+# Root size report. The summary renders it, so keep the listings inside a code block.
+root_used_mib=$(( $(df --output=used -k "$mount_point" | tail -1) / 1024 ))
+echo "Root filesystem used: ${root_used_mib} MiB"
+echo '```'
+echo "Largest directories (MiB, du -x, three levels deep):"
+du -x -m -d 3 "$mount_point" 2>/dev/null | sort -rn | head -40 | sed "s|$mount_point||"
+echo
+echo "Largest packages (KiB installed, from the image's dpkg status):"
+dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
+echo '```'
 
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
