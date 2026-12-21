@@ -231,32 +231,6 @@ describe('BabelPod Utility Functions', () => {
     });
   });
 
-  describe('Bluetooth Device Handling', () => {
-    test('should format Bluetooth device ID correctly', () => {
-      // Test that Bluetooth device IDs follow the bluealsa format
-      const mac = '00:11:22:33:44:55';
-      const expectedId = `bluealsa:SRV=org.bluealsa,DEV=${mac},PROFILE=a2dp`;
-      expect(expectedId).toContain('bluealsa:SRV=org.bluealsa');
-      expect(expectedId).toContain('PROFILE=a2dp');
-    });
-
-    test('should track Bluetooth device connection status', () => {
-      // Mock Bluetooth device with connection status
-      const device = {
-        name: 'Test BT Speaker',
-        mac: '00:11:22:33:44:55',
-        connected: 'yes'
-      };
-      expect(device.connected === 'yes').toBe(true);
-    });
-
-    test('should handle Bluetooth device without bluetoothctl module', () => {
-      // The app should continue to work even if bluetoothctl is not available
-      // This is tested by the optional require() in index.js
-      expect(true).toBe(true);
-    });
-  });
-
   describe('parseAirplayService', () => {
     test('should parse an AirPlay mDNS record', () => {
       const service = parseAirplayService({
@@ -680,8 +654,6 @@ describe('Memory Logging', () => {
 // 2. Mock AirPlay receivers
 // 3. Mock mDNS service
 // 4. Socket.io test client
-// 5. Mock Bluetooth devices
-// 6. Mock bluetoothctl module
 //
 // These are beyond the scope of basic unit testing and would
 // require significant test infrastructure setup.
