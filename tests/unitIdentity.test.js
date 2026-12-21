@@ -59,6 +59,14 @@ describe('isStockHostname', () => {
     expect(isStockHostname(hostname)).toBe(true);
   });
 
+  test.each(['airspin-c3d4', 'AirSpin-C3D4', 'airspin-c3d4.local'])('first-boot hostname %p is stock', (hostname) => {
+    expect(isStockHostname(hostname)).toBe(true);
+  });
+
+  test.each(['airspin-kitchen', 'airspin-c3d', 'airspin-c3d45', 'airspin-zzzz'])('%p is not stock', (hostname) => {
+    expect(isStockHostname(hostname)).toBe(false);
+  });
+
   test('a custom hostname is not stock', () => {
     expect(isStockHostname('PattyPi')).toBe(false);
   });
@@ -69,6 +77,11 @@ describe('defaultDisplayName', () => {
 
   test.each(['raspberrypi', 'raspberrypi.local', 'localhost', ''])('stock hostname %p becomes AirSpin-XXXX', (hostname) => {
     expect(defaultDisplayName(hostname, unitId)).toBe('AirSpin-C3D4');
+  });
+
+  test('a first-boot hostname still gives AirSpin-XXXX', () => {
+    expect(defaultDisplayName('airspin-c3d4.local', unitId)).toBe('AirSpin-C3D4');
+    expect(defaultDisplayName('airspin-kitchen', unitId)).toBe('airspin-kitchen');
   });
 
   test('keeps a custom hostname', () => {
