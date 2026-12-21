@@ -67,6 +67,14 @@ if (process.env.BABELPOD_DATA_DIR) {
     console.error(`Fatal: ${error.message}`);
     process.exit(1);
   }
+} else {
+  // Safe in the app directory (a git checkout): only the exact atomic-write
+  // temporary names of the config and clients.json are matched.
+  try {
+    removeStaleTemporaryFiles(DATA_DIR, log);
+  } catch (error) {
+    log.warn(`Could not remove stale temporary files in ${DATA_DIR}: ${error.message}`);
+  }
 }
 const CONFIG_PATH = path.join(DATA_DIR, 'babelpod.config.json');
 
@@ -119,6 +127,8 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
+// Set when the config file existed but was not a JSON object, and was set aside
+let configWasSetAside = false;
 // The file as the user wrote it. Startup saves add keys to this, never the in-memory fallbacks.
 let configFileContents = {};
 
@@ -168,6 +178,7 @@ function loadConfig() {
       console.error("Error parsing config file, using defaults:", error.message);
       // Keep the unreadable file (one copy) so the next save can't destroy it
       quarantineCorruptConfig();
+      configWasSetAside = true;
     } else {
       exitBecauseConfigIsUnusable(`cannot read config file ${CONFIG_PATH}: ${error.message}`);
     }
@@ -216,7 +227,9 @@ try {
 }
 
 // The pairing window for POST /api/pair when authMode is 'required'. Until the
-// box's button exists, SIGUSR2 opens it: `systemctl kill -s USR2 babelpod`.
+// box's button exists, SIGUSR2 opens it: `systemctl kill --kill-whom=main -s USR2 babelpod`
+// (systemd before 252: `--kill-who=main`). Without it systemctl signals every process
+// in the unit, and arecord and aplay, which keep the default action, exit.
 // (Node's default for SIGUSR2 is to exit, so the handler is needed either way.)
 const pairingWindow = createPairingWindow();
 process.on('SIGUSR2', () => {
@@ -247,8 +260,24 @@ app.use((request, response, next) => {
   if (isRequestAllowed(request)) return next();
   response.status(403).type('text/plain').send(DENIED_HOST_MESSAGE);
 });
-const io = new Server(server, {
-  allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+const io = new Server(server);
+// Every Engine.IO request is checked, not only the handshake: later long-polling
+// requests and the websocket upgrade carry a session id and would otherwise skip it.
+io.engine.use((request, response, next) => {
+  if (isRequestAllowed(request)) return next();
+  if (response instanceof http.ServerResponse) {
+    response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    response.end(DENIED_HOST_MESSAGE);
+    return;
+  }
+  // A websocket upgrade: Engine.IO's stand-in response cannot send a status line
+  const { socket } = response;
+  socket.on('error', () => {});
+  // Close fully once the reply is flushed, and within a second regardless, so a
+  // client that never closes its side cannot hold the connection open
+  const destroySocket = () => { if (!socket.destroyed) socket.destroy(); };
+  setTimeout(destroySocket, 1000).unref();
+  socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(DENIED_HOST_MESSAGE)}\r\n\r\n${DENIED_HOST_MESSAGE}`, destroySocket);
 });
 
 // Runs after the Origin and Host checks above. In 'required' mode a connection
@@ -287,6 +316,16 @@ function persistConfigKeys(additions) {
   return saved;
 }
 
+// A config set aside as corrupt would otherwise come back as authMode 'off', and
+// the saves below would make that stick. If clients were ever paired (some are,
+// or clients.json was corrupt or had entries dropped), auth was probably on:
+// fail closed and save it.
+if (configWasSetAside && (clientTokenStore.listClients().length > 0 || clientTokenStore.foundUnusableClients())) {
+  config.authMode = 'required';
+  log.warn('authMode is "required": the config file was unusable and this unit has had paired clients. To turn it off, see API.md, "Recovering from a lockout": stop the service, set "authMode": "off" in babelpod.config.json or delete clients.json, then start it.');
+  persistConfigKeys({ authMode: 'required' });
+}
+
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
 let cpuInfoText = '';
 try {
@@ -296,8 +335,9 @@ try {
 }
 // The id is an identifier, not a secret: it is broadcast on the LAN, so nothing may authenticate with it.
 // A cloned SD card keeps the old id; that is accepted.
-const { unitId, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
+const { unitId, source: unitIdSource, shouldPersist: shouldPersistUnitId, rejectedPersisted } = resolveUnitId({ persistedUnitId: config.unitId, cpuInfoText });
 if (rejectedPersisted) console.warn(`Ignoring invalid stored unitId, using ${unitId}`);
+if (unitIdSource === 'random') console.warn(`No usable CPU serial in /proc/cpuinfo; using a random unit id, ${unitId}, kept in the config from now on`);
 if (shouldPersistUnitId) persistConfigKeys({ unitId });
 // A display name the user set is never replaced; only the default is chosen here
 if (!configHadDisplayName) {
