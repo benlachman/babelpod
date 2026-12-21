@@ -20,13 +20,16 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
-const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { createDebouncedSave } = require('./lib/debouncedSave');
+const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
+const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
 const { resolveUnitId, defaultDisplayName } = require('./lib/unitIdentity');
+const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, createRateLimitedLogger, normalizeAllowedHosts } = require('./lib/requestOrigin');
 
 // =======================
 // 1a) Log level
@@ -59,6 +62,9 @@ const DEFAULT_CONFIG = {
   defaultInputId: null,
   defaultOutputIds: [],
   defaultVolume: 50,
+  // Software gain on the capture stream, 0 to +42 dB (line-level sources
+  // measure ~-55 dB and need ~42 dB). Applied after silence/autoconnect detection.
+  inputGainDb: DEFAULT_INPUT_GAIN_DB,
   // Per-default-speaker volumes ({ outputId: 0-100 }). When autoconnect brings
   // up the default speakers, each comes up at its own level here (falling back
   // to defaultVolume), so the default setup keeps its balance. AirPlay only.
@@ -67,6 +73,9 @@ const DEFAULT_CONFIG = {
   // AirPlay 2 path instead of legacy RAOP. Required for HomePods / Apple TVs
   // on OS 27+, which silently drop RAOP audio. Set false to force RAOP.
   airplay2Enabled: true,
+  // Extra Host names the server answers to, e.g. a custom DNS name. IP
+  // addresses, localhost and this box's own name are always allowed.
+  allowedHosts: [],
   autoconnectEnabled: false,
   autoconnectThreshold: 0.01,
   // Turntable smart plug (Matter). Commission once by putting the plug in
@@ -98,6 +107,7 @@ function loadConfig() {
     }
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
+    config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
     console.log("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -139,20 +149,32 @@ function publicConfig() {
 
 loadConfig();
 
-// Bluetooth support - optional, may not be available on all systems
-let blue = null;
-try {
-  blue = require('bluetoothctl');
-} catch (e) {
-  console.log("Bluetooth support not available (bluetoothctl module not found)");
-}
-
 // =======================
 // 2) Basic server setup
 // =======================
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+// Reject requests whose Host isn't ours (DNS rebinding) or whose Origin is a
+// different site (cross-site WebSocket hijacking). See lib/requestOrigin.js.
+const logOriginDenial = createRateLimitedLogger((reason) => log.warn(`Denied request: ${reason}`));
+function isRequestAllowed(request) {
+  const decision = checkRequestOrigin({
+    hostHeader: request.headers.host,
+    originHeader: request.headers.origin,
+    hostname: hostname(),
+    allowedHosts: config.allowedHosts
+  });
+  if (!decision.allowed) logOriginDenial(decision.category, decision.reason);
+  return decision.allowed;
+}
+app.use((request, response, next) => {
+  if (isRequestAllowed(request)) return next();
+  response.status(403).type('text/plain').send(DENIED_HOST_MESSAGE);
+});
+const io = new Server(server, {
+  allowRequest: (request, callback) => callback(null, isRequestAllowed(request))
+});
 
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
 let cpuInfoText = '';
@@ -638,6 +660,25 @@ startTurntablePlug();
 // 5) Main audio duplicator
 // =======================
 const duplicator = new stream.PassThrough({ highWaterMark: 65536 });
+
+// Software input gain sits between the RMS monitor and the duplicator, so
+// autoconnect and silence auto-off keep measuring the raw line (their dBFS
+// thresholds are calibrated on it), while every output hears the boosted audio.
+// The meter (`inputLevel`) reads the signal after gain and only runs while a
+// client is connected.
+const inputGainStage = new InputGainTransform({
+  onLevel: (level) => io.emit('inputLevel', level),
+  shouldMeasureLevel: () => io.engine.clientsCount > 0
+});
+// A hand-edited config may hold anything; fall back to unity gain
+config.inputGainDb = Number.isFinite(config.inputGainDb) ? normalizeInputGainDb(config.inputGainDb) : DEFAULT_INPUT_GAIN_DB;
+inputGainStage.setGainDb(config.inputGainDb, { immediate: true });
+inputGainStage.pipe(duplicator);
+
+// A slider drag sends many setInputGain events: apply and broadcast each one,
+// but write the config file only once the value has settled.
+const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {
   console.error("AirTunes piping error:", e);
@@ -664,7 +705,7 @@ function FromVoid() {
 }
 FromVoid.prototype._read = function () { };
 let inputStream = new FromVoid();
-rmsMonitor.pipe(duplicator);
+rmsMonitor.pipe(inputGainStage);
 inputStream.pipe(rmsMonitor);
 
 // Clean up current input, stop processes
@@ -675,7 +716,8 @@ function cleanupCurrentInput() {
       inputStream = null;
     }
     if (rmsMonitor) {
-      rmsMonitor.unpipe(duplicator);
+      rmsMonitor.unpipe(inputGainStage);
+      inputGainStage.resetStream();
       rmsMonitor.removeAllListeners('rms');
     }
     if (arecordInstance) {
@@ -717,7 +759,7 @@ function startArecordForDevice(devId, isRetry = false) {
     });
     rmsMonitor = new RmsMonitorTransform();
     wireRmsMonitor();
-    rmsMonitor.pipe(duplicator);
+    rmsMonitor.pipe(inputGainStage);
     inputStream.pipe(rmsMonitor);
 
     setupArecordHandlers(devId, generation);
@@ -823,7 +865,6 @@ function applyOutputVolume(uiId) {
 
 let availablePcmOutputs = [];
 let availablePcmInputs = [];
-let availableBluetoothInputs = []; // TODO: Bluetooth input discovery not yet implemented
 let availableAirplayOutputs = [];
 let unifiedOutputs = [];
 
@@ -843,7 +884,7 @@ function scanPcmDevices() {
 // Build clean payloads for clients (strip server internals)
 function buildCleanInputs() {
   const defInputs = [{ name: 'None', id: 'void' }];
-  return defInputs.concat(availablePcmInputs, availableBluetoothInputs)
+  return defInputs.concat(availablePcmInputs)
     .map(i => ({ id: i.id, name: i.name }));
 }
 
@@ -868,7 +909,8 @@ function buildStatePayload() {
     selectedOutputs,
     volume: computeGroupVolume(),
     config: publicConfig(),
-    autoconnectState: autoconnectState.state
+    autoconnectState: autoconnectState.state,
+    inputGainDb: config.inputGainDb
   };
   // Capability signaling: present only when a plug is commissioned — clients
   // show the turntable power control based on this field's presence
@@ -897,9 +939,11 @@ if (!process.env.DISABLE_PCM) {
   unifiedOutputs = buildUnifiedOutputs(availablePcmOutputs, availableAirplayOutputs);
   // Auto-select input on startup: prefer config default, then first available
   if (currentInput === "void" && availablePcmInputs.length > 0) {
-    const configuredInput = config.defaultInputId && availablePcmInputs.some(d => d.id === config.defaultInputId)
-      ? config.defaultInputId
-      : availablePcmInputs[0].id;
+    const { inputId: configuredInput, configuredInputUnavailable } =
+      resolveDefaultInputId(config.defaultInputId, availablePcmInputs);
+    if (configuredInputUnavailable) {
+      console.warn(`Default input ${config.defaultInputId} is not available (Bluetooth input has been removed); using ${configuredInput}`);
+    }
     console.log("Auto-selecting input:", configuredInput);
     cleanupCurrentInput();
     currentInput = configuredInput;
@@ -916,37 +960,6 @@ if (!process.env.DISABLE_PCM) {
   }, 10000);
 } else {
   console.log("PCM device scanning disabled via DISABLE_PCM environment variable");
-}
-
-// =======================
-// 7b) Bluetooth device discovery
-// =======================
-if (blue) {
-  try {
-    blue.Bluetooth();
-    // Give bluetoothctl time to initialize before getting paired devices
-    setTimeout(() => {
-      if (blue.getPairedDevices) {
-        blue.getPairedDevices();
-      }
-    }, 5000);
-
-    blue.on(blue.bluetoothEvents.Device, function (devices) {
-      availableBluetoothInputs = [];
-      for (const device of blue.devices || []) {
-        availableBluetoothInputs.push({
-          name: 'Bluetooth: ' + device.name,
-          id: 'bluealsa:SRV=org.bluealsa,DEV=' + device.mac + ',PROFILE=a2dp',
-          mac: device.mac,
-          connected: device.connected === 'yes'
-        });
-      }
-      updateAllInputs();
-    });
-    console.log("Bluetooth device scanning enabled");
-  } catch (e) {
-    console.error("Error initializing Bluetooth:", e);
-  }
 }
 
 // =======================
@@ -1321,34 +1334,10 @@ io.on('connection', socket => {
         inputStream = new FromVoid();
         rmsMonitor = new RmsMonitorTransform();
         wireRmsMonitor();
-        rmsMonitor.pipe(duplicator);
+        rmsMonitor.pipe(inputGainStage);
         inputStream.pipe(rmsMonitor);
         io.emit('input', { id: currentInput });
         io.emit('status', { message: `Input switched to ${currentInput}` });
-      } else if (devId.includes('bluealsa') && blue) {
-        const btDevice = availableBluetoothInputs.find(d => d.id === devId);
-        if (btDevice && !btDevice.connected) {
-          io.emit('status', { message: `Connecting to Bluetooth device ${btDevice.name}...` });
-          try {
-            blue.connect(btDevice.mac);
-            const switchDevId = devId;
-            setTimeout(() => {
-              if (currentInput !== switchDevId) return;
-              if (blue.info) blue.info(btDevice.mac);
-              setTimeout(() => {
-                startArecordForDevice(switchDevId, false);
-              }, CLEANUP_DELAY);
-            }, 5000);
-            return;
-          } catch (e) {
-            console.error("Error connecting to Bluetooth device:", e);
-            io.emit('serverError', { message: `Failed to connect to Bluetooth: ${e.message}` });
-          }
-        } else {
-          setTimeout(() => {
-            startArecordForDevice(devId, false);
-          }, CLEANUP_DELAY);
-        }
       } else {
         setTimeout(() => {
           startArecordForDevice(devId, false);
@@ -1436,6 +1425,17 @@ io.on('connection', socket => {
     }
   });
 
+  socket.on('setInputGain', (data) => {
+    const db = data?.db;
+    if (typeof db !== 'number' || !Number.isFinite(db)) return;
+    if (socket.id !== sessionOwner) return;
+    const inputGainDb = normalizeInputGainDb(db);
+    inputGainStage.setGainDb(inputGainDb);
+    config.inputGainDb = inputGainDb; // state reflects it before the file is written
+    inputGainSave.schedule(inputGainDb);
+    io.emit('inputGain', { db: inputGainDb });
+  });
+
   socket.on('setConfig', (data) => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
@@ -1446,7 +1446,7 @@ io.on('connection', socket => {
     // Only allow known fields
     const allowedFields = [
       'displayName', 'defaultInputId', 'defaultOutputIds', 'defaultVolume', 'defaultOutputVolumes',
-      'autoconnectEnabled', 'autoconnectThreshold',
+      'autoconnectEnabled', 'autoconnectThreshold', 'allowedHosts',
       'autoOffEnabled', 'autoOffSilenceThresholdDb', 'autoOffNoiseFloorDb', 'autoOffSilenceMinutes'
     ];
     const filtered = {};
@@ -1456,6 +1456,16 @@ io.on('connection', socket => {
     // Sanitize the per-default-speaker volume map (clamp/round, drop malformed)
     if ('defaultOutputVolumes' in filtered) {
       filtered.defaultOutputVolumes = sanitizeDefaultOutputVolumes(filtered.defaultOutputVolumes);
+    }
+
+    // allowedHosts must be an array of strings; ignore anything else
+    if ('allowedHosts' in filtered) {
+      const allowedHosts = normalizeAllowedHosts(filtered.allowedHosts);
+      if (allowedHosts === null) {
+        delete filtered.allowedHosts;
+      } else {
+        filtered.allowedHosts = allowedHosts;
+      }
     }
 
     if (!saveConfig(filtered)) {
@@ -1570,6 +1580,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown
 function shutdownGracefully() {
   console.log("\nShutting down gracefully...");
+  inputGainSave.flush();
   cleanupCurrentInput();
   activeLocalOutputs.forEach(o => {
     try {
