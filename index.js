@@ -22,9 +22,10 @@ const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
-const { airplayOutputsToRestart } = require('./lib/airplaySessionRestart');
-const { createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
-const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, isLinkLocalIpv6Address, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
+const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
+const { ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE, createFailedOutputs, selectDefaultOutputs, createAirplayFailureHandler, sanitizeSpeakerName } = require('./lib/airplayFailures');
+const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyAirplayGoodbye, settleAirplayHosts, outputForDevice, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const {
   SilenceAutoOff, IdleAutoOff, validAutoOffSettings, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
@@ -250,7 +251,6 @@ if (!configHadDisplayName) {
 const airtunes = new AirTunes();
 let activeLocalOutputs = [];
 let activeAirPlayDevices = []; // Track active AirPlay devices for volume control
-const readyAirPlayDevices = new Set(); // Sessions that reported `ready` (streaming)
 // Apply better addresses that were held back while a receiver was streaming
 function settlePendingAirplayHosts() {
   const settled = settleAirplayHosts(availableAirplayOutputs, activeAirPlayDevices);
@@ -258,26 +258,7 @@ function settlePendingAirplayHosts() {
   const devicesBefore = availableAirplayOutputs;
   availableAirplayOutputs = settled;
   updateAllOutputs();
-  restartAirplayOutputsOnNewAddress(devicesBefore);
-}
-
-// A receiver's address changed (or a better one is waiting) and a selected output
-// has no session that is ready: start it again on the new address (#59). One that
-// is streaming keeps its session; the new address is applied when it stops.
-function restartAirplayOutputsOnNewAddress(devicesBefore) {
-  const outputIds = airplayOutputsToRestart({
-    devicesBefore,
-    devicesAfter: availableAirplayOutputs,
-    unifiedOutputs,
-    selectedOutputIds: selectedOutputs,
-    readyDeviceKeys: readyAirPlayDevices,
-  });
-  if (outputIds.length === 0) return;
-  log.info(`Restarting AirPlay session on a new address: ${outputIds.join(', ')}`);
-  const selection = selectedOutputs.slice();
-  // Stopping the old session applies a pending address; selecting adds the new one
-  syncOutputs(selection.filter(outputId => !outputIds.includes(outputId)));
-  syncOutputs(selection);
+  airplaySessionSupervisor.addressesChanged(devicesBefore, availableAirplayOutputs);
 }
 const failedAirplayOutputs = createFailedOutputs();
 
@@ -303,9 +284,44 @@ const handleAirplayFailure = createAirplayFailureHandler({
   failedOutputs: failedAirplayOutputs,
 });
 
+// A receiver ignores volume until its session is ready (#58), so levels set
+// while it connects are sent when it reports ready.
+const airplayVolumeSender = createAirplayVolumeSender({
+  sendVolume: (deviceKey, value, acknowledge) => airtunes.setVolume(deviceKey, value, acknowledge),
+  onGiveUp: (deviceKey, value) => {
+    const name = sanitizeSpeakerName(outputNameForDevice(unifiedOutputs, deviceKey));
+    log.warn(`AirPlay receiver never accepted volume ${value}: ${name} (${deviceKey})`);
+  },
+});
+const stopAirplayDeviceAndForget = deviceKey =>
+  stopAirplayDevice({ stop: key => airtunes.stop(key), forget: key => airplayVolumeSender.forget(key) }, deviceKey);
+
+// Sessions on a receiver's wrong address (#59): none is started on an unscoped
+// link-local address, and a selected receiver whose session is not ready is
+// started again when its address moves. `airplayVolumeSender` is the one record
+// of which sessions are ready.
+const airplaySessionSupervisor = createAirplaySessionSupervisor({
+  getUnifiedOutputs: () => unifiedOutputs,
+  getSelectedOutputIds: () => selectedOutputs,
+  isDeviceReady: deviceKey => airplayVolumeSender.isReady(deviceKey),
+  startDevice: (output, device) => startAirplayDevice(output, device),
+  stopDevice: deviceKey => {
+    if (activeAirPlayDevices.includes(deviceKey)) stopAirplayDeviceAndForget(deviceKey);
+    activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
+  },
+  settleHosts: () => settlePendingAirplayHosts(),
+  deselect: deselectRefusingOutput,
+  announce: message => io.emit('serverError', { message }),
+  warn: message => log.warn(message),
+});
+
 airtunes.on('device', (deviceKey, status, detail) => {
-  if (status === 'ready') readyAirPlayDevices.add(deviceKey);
-  else if (status === 'stopped' || status === 'error') readyAirPlayDevices.delete(deviceKey);
+  if (status === 'ready') {
+    const output = outputForDevice(unifiedOutputs, deviceKey);
+    airplayVolumeSender.markReady(deviceKey, output && outputSupportsVolume(output.uiId) ? getOutputVolume(output.uiId) : undefined);
+  } else if (status === 'stopped' || status === 'error') {
+    airplayVolumeSender.forget(deviceKey);
+  }
   if (handleAirplayFailure(deviceKey, status, detail)) return;
   if (status !== 'stopped') return;
   // Deselecting a speaker stops it too, and takes it off the active list in the
@@ -313,6 +329,10 @@ airtunes.on('device', (deviceKey, status, detail) => {
   setImmediate(() => {
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     activeAirPlayDevices = activeAirPlayDevices.filter(key => key !== deviceKey);
+    // The user is told to reselect it, so an address change must not quietly
+    // reconnect it: mark it before a pending address settles
+    const droppedOutput = outputForDevice(unifiedOutputs, deviceKey);
+    if (droppedOutput) airplaySessionSupervisor.sessionDropped(droppedOutput.uiId);
     settlePendingAirplayHosts();
     const name = sanitizeSpeakerName(outputNameForDevice(unifiedOutputs, deviceKey));
     log.warn(`AirPlay receiver dropped: ${name} (${deviceKey})`);
@@ -428,10 +448,11 @@ function activateDefaultOutputs() {
   volume = config.defaultVolume || 50;
   // A speaker that refused us was reported once; leave it out until the user
   // selects it again or its settings change, rather than failing on every record
-  const { available: availableOutputIds, usable: validOutputIds } =
+  const { available: availableOutputIds, usable: validOutputIds, allRefused } =
     selectDefaultOutputs(config.defaultOutputIds, unifiedOutputs, failedAirplayOutputs);
-  if (validOutputIds.length === 0 && availableOutputIds.length > 0) {
+  if (allRefused) {
     console.log("Autoconnect: skipping default outputs that refused the connection:", availableOutputIds);
+    io.emit('serverError', { message: ALL_DEFAULT_OUTPUTS_REFUSED_MESSAGE });
   } else if (validOutputIds.length > 0) {
     syncOutputs(validOutputIds);
     io.emit('output', { ids: validOutputIds });
@@ -1007,7 +1028,7 @@ function applyOutputVolume(uiId) {
     const deviceKey = `${device.host}:${device.port}`;
     if (!activeAirPlayDevices.includes(deviceKey)) return;
     try {
-      airtunes.setVolume(deviceKey, value);
+      airplayVolumeSender.apply(deviceKey, value);
     } catch (e) {
       console.error(`Error setting volume for ${uiId}:`, e);
     }
@@ -1144,7 +1165,7 @@ function upsertAirplayDevice(data, eventName) {
       console.log(`AirPlay device updated: ${service.name} at ${service.host}:${service.port}`);
     }
     if (change === 'added' || change === 'moved' || change === 'updated') updateAllOutputs();
-    restartAirplayOutputsOnNewAddress(devicesBefore);
+    airplaySessionSupervisor.addressesChanged(devicesBefore, availableAirplayOutputs);
   } catch (e) {
     console.error(`Error processing mDNS ${eventName}:`, e);
   }
@@ -1167,8 +1188,7 @@ browser.on('serviceDown', data => {
       const deviceKey = `${host}:${port}`;
       if (activeAirPlayDevices.includes(deviceKey)) {
         try {
-          airtunes.stop(deviceKey);
-          readyAirPlayDevices.delete(deviceKey);
+          stopAirplayDeviceAndForget(deviceKey);
         } catch (e) {
           console.error(`Error stopping removed AirPlay device ${deviceKey}:`, e);
         }
@@ -1266,6 +1286,30 @@ advertiseService();
 // 9) Sync outputs
 //    (add/remove from duplicator)
 // =======================
+// Start the session to one receiver of an output.
+function startAirplayDevice(ud, device) {
+  try {
+    const deviceKey = `${device.host}:${device.port}`;
+    const airplay2 = config.airplay2Enabled !== false && airplaySupportsTransientPairing(device.txt);
+    airtunes.add(device.host, {
+      port: device.port,
+      volume: startingAirplayVolume(getOutputVolume(ud.uiId)), // never above the stored level; see lib/airplayVolume.js
+      stereo: !!device.isStereo,
+      name: config.displayName, // shown in AirPlay receiver prompts (e.g. macOS)
+      airplay2,
+      txt: device.txt
+    });
+    console.log(`AirPlay ${airplay2 ? 'AirPlay 2' : 'RAOP'} session to ${ud.name} (${deviceKey})`);
+    // Track active AirPlay devices
+    if (!activeAirPlayDevices.includes(deviceKey)) {
+      activeAirPlayDevices.push(deviceKey);
+    }
+  } catch (e) {
+    console.error(`Error adding AirPlay device ${device.host}:${device.port}:`, e);
+    io.emit('serverError', { message: `AirPlay error: ${e.message}` });
+  }
+}
+
 function syncOutputs(newSelected) {
   try {
     const old = selectedOutputs.slice();
@@ -1291,14 +1335,14 @@ function syncOutputs(newSelected) {
             }
           }
         } else if (rid.startsWith("air:") || rid.startsWith("airpair:")) {
+          airplaySessionSupervisor.selectionChanged(rid);
           const ud = unifiedOutputs.find(u => u.uiId === rid);
           if (ud) {
             ud.devices.forEach(d => {
               if (d.host && d.port) {
                 try {
                   const deviceKey = `${d.host}:${d.port}`;
-                  airtunes.stop(deviceKey);
-                  readyAirPlayDevices.delete(deviceKey);
+                  stopAirplayDeviceAndForget(deviceKey);
                   // Remove from active AirPlay devices
                   activeAirPlayDevices = activeAirPlayDevices.filter(k => k !== deviceKey);
                   settlePendingAirplayHosts();
@@ -1355,37 +1399,8 @@ function syncOutputs(newSelected) {
           // Seed a starting volume (master is a sensible default) so the
           // output keeps a stable per-output level once selected
           if (outputVolumes[aid] === undefined) outputVolumes[aid] = volume;
-          const outputVolume = getOutputVolume(aid);
-          ud.devices.forEach(device => {
-            if (device.host && device.port) {
-              try {
-                const deviceKey = `${device.host}:${device.port}`;
-                // Cannot be connected to without its interface; the session starts
-                // when the receiver is announced on a usable address (#59)
-                if (isLinkLocalIpv6Address(device.host)) {
-                  log.warn(`Waiting for a usable address for ${ud.name} (only ${device.host} known)`);
-                  return;
-                }
-                const airplay2 = config.airplay2Enabled !== false && airplaySupportsTransientPairing(device.txt);
-                airtunes.add(device.host, {
-                  port: device.port,
-                  volume: outputVolume,
-                  stereo: !!device.isStereo,
-                  name: config.displayName, // shown in AirPlay receiver prompts (e.g. macOS)
-                  airplay2,
-                  txt: device.txt
-                });
-                console.log(`AirPlay ${airplay2 ? 'AirPlay 2' : 'RAOP'} session to ${ud.name} (${deviceKey})`);
-                // Track active AirPlay devices
-                if (!activeAirPlayDevices.includes(deviceKey)) {
-                  activeAirPlayDevices.push(deviceKey);
-                }
-              } catch (e) {
-                console.error(`Error adding AirPlay device ${device.host}:${device.port}:`, e);
-                io.emit('serverError', { message: `AirPlay error: ${e.message}` });
-              }
-            }
-          });
+          airplaySessionSupervisor.selectionChanged(aid);
+          airplaySessionSupervisor.startOutput(ud);
         }
       } catch (e) {
         console.error(`Error adding output ${aid}:`, e);
