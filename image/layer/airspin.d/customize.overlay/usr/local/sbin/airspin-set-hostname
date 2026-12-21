@@ -1,10 +1,10 @@
 #!/bin/sh
 # First-boot step: name the unit airspin-XXXX. XXXX is the app's own derivation,
 # lib/unitIdentity.js: unit id = first 16 hex of sha256(lowercase Pi serial),
-# suffix = its last 4 characters. Prefers the app's CLI
-# (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`, from PR 43 when present);
-# falls back to the same derivation in shell only if the CLI is missing or its
-# output isn't 4 lowercase hex digits. Idempotent: does nothing once the
+# suffix = its last 4 characters. Uses the app's CLI once PR 43 is merged
+# (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`; exit 1 = no usable
+# serial, leave the hostname alone) and the same derivation in shell until then,
+# or if the CLI fails some other way or prints something but 4 lowercase hex. Idempotent: does nothing once the
 # hostname is already airspin-XXXX.
 #
 # Usage: airspin-set-hostname
@@ -46,7 +46,15 @@ fi
 
 suffix=
 if [ -f /opt/babelpod/lib/unitIdentity.js ]; then
-  suffix=$(/usr/local/bin/node /opt/babelpod/lib/unitIdentity.js --hostname-suffix 2>/dev/null || true)
+  # The CLI reads /proc/cpuinfo itself, so no --cpuinfo is needed. Exit 1 means
+  # it found no usable serial: leave the hostname alone. Any other failure
+  # (node missing, crash) falls through to the shell derivation.
+  status=0
+  suffix=$(/usr/local/bin/node /opt/babelpod/lib/unitIdentity.js --hostname-suffix 2>/dev/null) || status=$?
+  if [ "$status" -eq 1 ]; then
+    echo "airspin-set-hostname: unitIdentity CLI found no usable serial, keeping $current" >&2
+    exit 0
+  fi
 fi
 case $suffix in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
