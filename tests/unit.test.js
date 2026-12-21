@@ -339,11 +339,23 @@ describe('BabelPod Utility Functions', () => {
       expect(result.devices[0].host).toBe('192.168.4.60');
     });
 
-    it('does not move to a worse-ranked address', () => {
-      const result = applyAirplayAnnouncement([known('192.168.4.31')], announce(['169.254.1.5']), []);
+    it('does not move to a worse-ranked address while the current host is still announced', () => {
+      const result = applyAirplayAnnouncement([known('192.168.4.31')], announce(['192.168.4.31', '169.254.1.5']), []);
       expect(result.change).toBe('unchanged');
       expect(result.devices[0].host).toBe('192.168.4.31');
       expect(result.devices[0].pendingHost).toBeUndefined();
+    });
+
+    it('moves to a worse-ranked address once the current host is gone', () => {
+      const result = applyAirplayAnnouncement([known('192.168.4.31')], announce(['169.254.1.5']), []);
+      expect(result.change).toBe('moved');
+      expect(result.devices[0].host).toBe('169.254.1.5');
+    });
+
+    it('holds a worse-ranked replacement as pending while streaming', () => {
+      const result = applyAirplayAnnouncement([known('192.168.4.31')], announce(['169.254.1.5']), ['192.168.4.31:7000']);
+      expect(result.devices[0].host).toBe('192.168.4.31');
+      expect(result.devices[0].pendingHost).toBe('169.254.1.5');
     });
 
     it('removes a receiver by name when the goodbye carries no address', () => {
