@@ -126,7 +126,7 @@ Both are GitHub clones I read locally on 2026-12-21; line numbers are for those 
 
 **What would change this:**
 
-- If the Apple TV still drops after the event-channel fix, PTP moves up, though Roon staff say it would not help.
+- If the Apple TV still drops after the event-channel fix, PTP moves up, though a forum poster says it would not help.
 - If Apple starts requiring PTP for HomePods, or other tvOS/HomePod versions fail on NTP, PTP becomes mandatory.
 - If an Apple TV on tvOS 27 refuses PIN pair-setup the way we implement it, PIN work waits on a fork fix; I could not test this.
 - If real users do not have PIN or password receivers, drop item 2 and keep only the message.
