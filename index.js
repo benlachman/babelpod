@@ -127,6 +127,8 @@ const DEFAULT_CONFIG = {
 
 let config = { ...DEFAULT_CONFIG };
 let configHadDisplayName = false;
+// Set when the config file existed but was not a JSON object, and was set aside
+let configWasSetAside = false;
 // The file as the user wrote it. Startup saves add keys to this, never the in-memory fallbacks.
 let configFileContents = {};
 
@@ -176,6 +178,7 @@ function loadConfig() {
       console.error("Error parsing config file, using defaults:", error.message);
       // Keep the unreadable file (one copy) so the next save can't destroy it
       quarantineCorruptConfig();
+      configWasSetAside = true;
     } else {
       exitBecauseConfigIsUnusable(`cannot read config file ${CONFIG_PATH}: ${error.message}`);
     }
@@ -224,7 +227,9 @@ try {
 }
 
 // The pairing window for POST /api/pair when authMode is 'required'. Until the
-// box's button exists, SIGUSR2 opens it: `systemctl kill -s USR2 babelpod`.
+// box's button exists, SIGUSR2 opens it: `systemctl kill --kill-whom=main -s USR2 babelpod`
+// (systemd before 252: `--kill-who=main`). Without it systemctl signals every process
+// in the unit, and arecord and aplay, which keep the default action, exit.
 // (Node's default for SIGUSR2 is to exit, so the handler is needed either way.)
 const pairingWindow = createPairingWindow();
 process.on('SIGUSR2', () => {
@@ -305,6 +310,16 @@ function persistConfigKeys(additions) {
   }
   io.emit('config', publicConfig());
   return saved;
+}
+
+// A config set aside as corrupt would otherwise come back as authMode 'off', and
+// the saves below would make that stick. If clients were ever paired (some are,
+// or clients.json was corrupt or had entries dropped), auth was probably on:
+// fail closed and save it.
+if (configWasSetAside && (clientTokenStore.listClients().length > 0 || clientTokenStore.foundUnusableClients())) {
+  config.authMode = 'required';
+  log.warn('authMode is "required": the config file was unusable and this unit has had paired clients. To turn it off, see API.md, "Recovering from a lockout": stop the service, set "authMode": "off" in babelpod.config.json or delete clients.json, then start it.');
+  persistConfigKeys({ authMode: 'required' });
 }
 
 // Stable per-unit id: a hash of the Pi serial (or a random id), persisted in the config
