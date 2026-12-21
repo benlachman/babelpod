@@ -1161,6 +1161,50 @@ describe('BABEL_REBOOT_COMMAND switch', () => {
   }, 20000);
 });
 
+describe('Local output whose aplay cannot start', () => {
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-no-aplay-data-'));
+  const emptyBinDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-no-aplay-bin-'));
+  afterAll(() => {
+    fs.rmSync(dataDirectory, { recursive: true, force: true });
+    fs.rmSync(emptyBinDirectory, { recursive: true, force: true });
+  });
+
+  test('a missing aplay binary deselects the output with one message and the server keeps running', async () => {
+    const port = TEST_PORT + 3;
+    // No aplay anywhere on PATH, so the spawn fails (error then close, no exit)
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
+      env: { ...process.env, PATH: emptyBinDirectory, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
+    });
+    const socket = await connectClient({}, port);
+    try {
+      await becomeOwner(socket);
+      const serverErrors = [];
+      socket.on('serverError', ({ message }) => serverErrors.push(message));
+      const outputs = [];
+      socket.on('output', ({ ids }) => outputs.push(ids));
+
+      socket.emit('setOutput', { ids: ['plughw:7,0'] });
+      await sleep(1000);
+      expect(outputs).toEqual([['plughw:7,0'], []]);
+      expect(serverErrors).toEqual(['plughw:7,0 could not be started and was turned off']);
+
+      const observer = await connectClient({}, port);
+      const state = await waitForEvent(observer, 'state');
+      observer.disconnect();
+      expect(state.selectedOutputs).toEqual([]);
+      expect(child.exitCode).toBeNull();
+    } finally {
+      socket.disconnect();
+      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+    }
+  }, 20000);
+});
+
 describe('BABELPOD_DATA_DIR', () => {
   const temporaryRoots = [];
   afterAll(() => { temporaryRoots.forEach((root) => fs.rmSync(root, { recursive: true, force: true })); });
