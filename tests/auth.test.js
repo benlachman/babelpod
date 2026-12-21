@@ -332,6 +332,17 @@ describe('setConfig and authMode', () => {
     }
   });
 
+  test('BABELPOD_DISABLE_MDNS_ADVERTISE=0 still advertises', async () => {
+    // debug, so the start of the advertisement shows in the log
+    const server = await startServer(makeDataDirectory(), { BABELPOD_DISABLE_MDNS_ADVERTISE: '0', LOG_LEVEL: 'debug' });
+    try {
+      await server.waitForOutput('Advertising BabelPod service');
+      expect(server.output.stdout + server.output.stderr).not.toContain('Not advertising');
+    } finally {
+      await server.stop();
+    }
+  });
+
   test('a paired owner sending an invalid value gets the rule text', async () => {
     const dataDirectory = makeDataDirectory({ authMode: 'required' });
     const { token } = createClientTokenStore({ directory: dataDirectory, logger: silentLogger }).createClient('Owner');
