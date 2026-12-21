@@ -21,6 +21,7 @@ const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
 const { createDebouncedSave } = require('./lib/debouncedSave');
+const { createLogger } = require('./lib/logger');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { createAirplaySessionSupervisor } = require('./lib/airplaySessionRestart');
 const { createAirplayVolumeSender, startingAirplayVolume, stopAirplayDevice } = require('./lib/airplayVolume');
@@ -41,14 +42,7 @@ const { DENIED_HOST_MESSAGE, checkRequestOrigin, allowedHostsFromConfigFile, cre
 // 1a) Log level
 // =======================
 // LOG_LEVEL env var: debug | info | warn | error (default: info)
-const LOG_LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
-const currentLogLevel = LOG_LEVELS[(process.env.LOG_LEVEL || 'info').toLowerCase()] ?? LOG_LEVELS.info;
-const log = {
-  debug: (...args) => { if (currentLogLevel <= LOG_LEVELS.debug) console.log(...args); },
-  info: (...args) => { if (currentLogLevel <= LOG_LEVELS.info) console.log(...args); },
-  warn: (...args) => { if (currentLogLevel <= LOG_LEVELS.warn) console.warn(...args); },
-  error: (...args) => { if (currentLogLevel <= LOG_LEVELS.error) console.error(...args); },
-};
+const log = createLogger(process.env.LOG_LEVEL);
 log.info(`Log level: ${process.env.LOG_LEVEL || 'info'}`);
 
 // =======================
@@ -155,7 +149,7 @@ function loadConfig() {
     config = { ...DEFAULT_CONFIG, ...clean };
     configHadDisplayName = 'displayName' in clean;
     config.allowedHosts = allowedHostsFromConfigFile(config.allowedHosts, console.warn);
-    console.log("Loaded config:", config);
+    log.debug("Loaded config:", config);
   } catch (error) {
     if (error.code === 'ENOENT') {
       console.log("No config file found, using defaults");
@@ -183,7 +177,7 @@ function saveConfig(partial) {
     // Only adopt the new values once they are on disk
     config = updatedConfig;
     saved = true;
-    console.log("Config saved:", config);
+    log.debug("Config saved:", config);
   } catch (error) {
     console.error("Error saving config:", error.message);
   }
@@ -920,7 +914,7 @@ function startArecordForDevice(devId, isRetry = false) {
   const generation = ++inputGeneration;
 
   try {
-    console.log(`Starting arecord for device: ${devId}${isRetry ? ' (retry)' : ''}`);
+    log.debug(`Starting arecord for device: ${devId}${isRetry ? ' (retry)' : ''}`);
 
     arecordInstance = spawn("arecord", [
       "-D", devId, "-t", "raw", "-c", "2", "-f", "S16_LE", "-r", "44100", "--buffer-size=131072"
@@ -939,7 +933,7 @@ function startArecordForDevice(devId, isRetry = false) {
 
     io.emit('input', { id: currentInput });
     io.emit('status', { message: `Input ${isRetry ? 'reconnected' : 'switched'} to ${currentInput}` });
-    console.log(`Successfully started arecord for device: ${devId}`);
+    log.debug(`Successfully started arecord for device: ${devId}`);
   } catch (e) {
     console.error(`Failed to start arecord for device ${devId}:`, e);
     io.emit('serverError', { message: `Failed to start input: ${e.message}` });
@@ -1267,7 +1261,7 @@ function advertiseService() {
         id: unitId
       }
     });
-    console.log("Advertising BabelPod service:", advertise);
+    log.debug("Advertising BabelPod service:", advertise);
     advertise.start();
   } catch (err) {
     console.log("Error advertising BabelPod service:", err);
@@ -1538,7 +1532,7 @@ io.on('connection', socket => {
   socket.on('setVolume', (data) => {
     const vol = data?.value;
     if (typeof vol !== 'number' || !Number.isFinite(vol)) return;
-    console.log("Changing output volume to:", vol);
+    log.debug("Changing output volume to:", vol);
 
     if (socket.id !== sessionOwner) return;
     try {
@@ -1606,7 +1600,7 @@ io.on('connection', socket => {
     if (socket.id !== sessionOwner) return;
     if (!data || typeof data !== 'object') return;
 
-    console.log("Updating config:", data);
+    log.debug("Updating config:", data);
     const oldDisplayName = config.displayName;
 
     // Only allow known fields
