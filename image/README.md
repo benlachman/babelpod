@@ -32,9 +32,9 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - Debian 13 (trixie) arm64 with the Raspberry Pi kernel and firmware, from the Raspberry Pi archive.
 - NetworkManager (with wpa_supplicant), avahi, ALSA utilities, systemd-timesyncd.
 - Node 24 from the official tarball in `/usr/local`, pinned in `layer/airspin.yaml` and checked against its SHA-256. npm is removed after the build.
-- BabelPod in `/opt/babelpod`, installed with `npm install --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`.
-- Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX`, the last 4 hex of `sha256(Pi serial from /proc/cpuinfo)`, and does nothing once the hostname already has that form. **This must match the unit id in `lib/unitIdentity.js` once PR 43 lands.** The renamed `/etc/hostname` will need to live on `/data` when the root goes read-only.
-- `airspin-seed-config` (run before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
+- BabelPod in `/opt/babelpod`, installed with `npm ci --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`.
+- Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX` and does nothing once the hostname already has that form. XXXX is the app's own derivation (`lib/unitIdentity.js`: unit id = first 16 hex of `sha256(lowercase Pi serial)`, XXXX = its last 4): the script runs `node /opt/babelpod/lib/unitIdentity.js --hostname-suffix` and only falls back to the same derivation in shell if that CLI is missing or prints something else. The serial must be 16 hex digits and not all zeros. **Depends on PR 43** for the CLI; the smoke test checks the shell derivation against an independent reference and, once PR 43 is in, against `deriveUnitId`. `/etc/hostname` will need to live on `/data` when the root goes read-only.
+- `airspin-seed-config` (run as the `babelpod` user before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
 - No SSH server. The default `pi` account has no password.
 - `make` stays installed (something in the base depends on it); gcc and g++ are gone.
 - Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
@@ -42,8 +42,8 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 ## Known gaps in this slice
 
 - **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
-- **`BABELPOD_DATA_DIR` is not read by BabelPod yet.** Until it is, BabelPod writes `babelpod.config.json` and `.matter-storage` beside `index.js`, so `/opt/babelpod` itself is owned by the service user.
-- **No lockfile:** `package-lock.json` is gitignored, so dependency versions follow the ranges in `package.json`.
+- **`BABELPOD_DATA_DIR` is not read by BabelPod yet.** (PR 45 adds it; merge this after 45.) Until it is, BabelPod writes `babelpod.config.json` and `.matter-storage` beside `index.js`, so `/opt/babelpod` itself is owned by the service user.
+- **Lockfile:** dependencies are installed with `npm ci --omit=dev` from `package-lock.json`, which records an `integrity` hash for the airtunes2 tarball.
 - Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
 
 ## Deferred to later changes
@@ -54,4 +54,4 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - Diagnostics bundle, ADC device-tree overlay, status LED and button GPIO config, removing `vc4-kms-v3d` / CMA reservation (check `config.txt` in the built image).
 - Signed update bundles (RAUC) and release signing.
 - QEMU boot test and the on-hardware timing rig.
-- Source offer alongside release images (AGPL).
+- Publishing the image on a release. The release step was removed on purpose: until it is decided, the image is a workflow artifact only (7 days). It returns later as an unsigned draft release for offline signing, with the AGPL source offer.

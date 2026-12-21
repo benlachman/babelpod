@@ -69,6 +69,25 @@ check "/data exists" test -d "$mount_point/data"
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
 check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"
 
+# The first-boot hostname suffix must match the app's derivation (unit id = first
+# 16 hex of sha256(lowercase serial); suffix = its last 4 characters).
+reference_script="require('crypto').createHash('sha256').update(process.argv[1].toLowerCase()).digest('hex').slice(0, 16).slice(-4)"
+library_script="require('/opt/babelpod/lib/unitIdentity.js').deriveUnitId(process.argv[1]).slice(-4)"
+for serial in 100000001234abcd 00000000DEADBEEF 10000000ABCDEF01 ffffffffffffffff; do
+  from_script=$(chroot "$mount_point" /usr/local/sbin/airspin-set-hostname --shell-suffix-for "$serial" 2>&1)
+  from_reference=$(chroot "$mount_point" /usr/local/bin/node -p "$reference_script" "$serial" 2>&1)
+  check "hostname suffix for $serial matches the reference derivation ($from_script)" test "$from_script" = "$from_reference"
+  if [ -f "$mount_point/opt/babelpod/lib/unitIdentity.js" ]; then
+    from_library=$(chroot "$mount_point" /usr/local/bin/node -p "$library_script" "$serial" 2>&1)
+    check "hostname suffix for $serial matches lib/unitIdentity.js ($from_library)" test "$from_script" = "$from_library"
+  else
+    echo "skip  lib/unitIdentity.js is not in this build (waiting for PR 43)"
+  fi
+done
+check "an all-zero serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 0000000000000000"
+check "a short serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 1234"
+check "seed-config runs as the service user" bash -c "grep -q '^ExecStartPre=/usr/local/sbin/airspin-seed-config' '$mount_point/etc/systemd/system/babelpod.service'"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures check(s) failed"
   exit 1

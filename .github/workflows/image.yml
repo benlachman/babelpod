@@ -9,15 +9,18 @@ on:
       - 'image/**'
       - '.github/workflows/image.yml'
 
+# Read-only everywhere. The image is a workflow artifact only: publishing one on
+# a release is a public feature release and waits for a deliberate decision.
+permissions:
+  contents: read
+
 jobs:
   build:
     # Native arm64: the image's own binaries run during the build, no emulation
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -38,30 +41,28 @@ jobs:
           fi
 
       - name: Build image
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
           sudo chmod o+x /home/runner
           sudo apt-get update
           start=$(date +%s)
-          image/build.sh "${{ steps.version.outputs.value }}"
+          image/build.sh "$VERSION"
           echo "Build took $(( ($(date +%s) - start) / 60 )) minutes" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
           set -o pipefail
-          sudo image/smoke-test.sh "image/work/airspin-${{ steps.version.outputs.value }}.img.xz" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo image/smoke-test.sh "image/work/airspin-$VERSION.img.xz" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Image size
         run: ls -lh image/work/*.img.xz | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: airspin-${{ steps.version.outputs.value }}
           path: image/work/airspin-${{ steps.version.outputs.value }}.img.xz
-          retention-days: 14
+          retention-days: 7
           compression-level: 0
-
-      - name: Attach to release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: image/work/airspin-${{ steps.version.outputs.value }}.img.xz

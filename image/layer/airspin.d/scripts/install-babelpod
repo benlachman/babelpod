@@ -26,7 +26,7 @@ tar --extract --xz --file "$download_directory/$node_tarball" \
 
 # BabelPod
 mkdir -p "$rootfs/opt/babelpod"
-tar --create --directory "$source_directory" index.js index.html package.json LICENSE.md lib \
+tar --create --directory "$source_directory" index.js index.html package.json package-lock.json LICENSE.md lib \
   | tar --extract --directory "$rootfs/opt/babelpod"
 
 # Service user, and the directory that holds persistent state
@@ -41,7 +41,7 @@ chroot "$rootfs" chown babelpod:babelpod /opt/babelpod
 
 # Production dependencies. The airtunes2 tarball's prebuilt addon may not match
 # this Node, in which case node-gyp compiles it here with the build tools.
-chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm install --omit=dev --no-audit --no-fund'
+chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm ci --omit=dev --no-audit --no-fund'
 # Newer npm (11.x) does not run dependency install scripts until approved, and
 # airtunes2 (installed from a release tarball URL, which has no trusted identity
 # for `npm install-scripts approve`) needs its install script to put its native
@@ -49,7 +49,9 @@ chroot "$rootfs" sh -c 'cd /opt/babelpod && HOME=/root npm install --omit=dev --
 # and not node-pty's). Its script tries the prebuilt addon, then compiles.
 # Node 24's headers need C++20 but the fork's binding.gyp pins C++17. Patch the
 # installed copy until the fork's Node 24 release (F2 item 2) fixes it upstream.
-sed -i 's/-std=c++17/-std=c++20/' "$rootfs/opt/babelpod/node_modules/airtunes2/binding.gyp"
+binding_gyp="$rootfs/opt/babelpod/node_modules/airtunes2/binding.gyp"
+grep -q -- '-std=c++17' "$binding_gyp" || { echo "install-babelpod: -std=c++17 not found in $binding_gyp; the fork changed, review this patch" >&2; exit 1; }
+sed -i 's/-std=c++17/-std=c++20/' "$binding_gyp"
 chroot "$rootfs" sh -c 'cd /opt/babelpod/node_modules/airtunes2 && HOME=/root npm run install'
 test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node"
 
