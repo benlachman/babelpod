@@ -22,7 +22,7 @@ if [ "$(uname -m)" != aarch64 ]; then
   exit 1
 fi
 
-mkdir -p "$work_directory"
+mkdir -p "$work_directory" "$work_directory/build"
 tool_directory=$work_directory/rpi-image-gen
 if [ ! -d "$tool_directory/.git" ]; then
   git clone https://github.com/raspberrypi/rpi-image-gen.git "$tool_directory"
