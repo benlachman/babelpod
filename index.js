@@ -17,6 +17,7 @@ function ToVoid () {
   stream.Writable.call(this);
 }
 ToVoid.prototype._write = function (chunk, encoding, cb) {
+  cb();
 }
 
 util.inherits(FromVoid, stream.Readable);
