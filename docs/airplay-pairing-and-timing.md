@@ -2,13 +2,13 @@
 
 Investigation only; no code changed. Checked 2026-12-21.
 
-Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `babelpod` at `38b38dd`, or this repo at `1ff9947`), **[src]** from a third-party source (URL given), **[est]** my estimate.
+Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `babelpod`, head `38b38ddd43b66dfec6b03d7e691e40d8217487dd` as of 2026-12-21, which is the commit every fork line reference below points at; or this repo), **[src]** from a third-party source (URL given), **[est]** my estimate.
 
 ## Summary
 
 | Topic | Recommendation | Effort |
 | --- | --- | --- |
-| Answer receiver event-channel requests (new, see 2.1) | Do first. It is the most likely cause of the tvOS 27 drop and is tiny. | S |
+| Answer receiver event-channel requests (new, see 2.1) | Cheap first experiment; confirm with a soak test on an Apple TV. | S |
 | PIN / on-screen-code receivers | Build it: prompt in both clients, submit event, persist keys per receiver. | M |
 | Password receivers (RAOP digest) | Same UI, cheaper: no persistence. | S on top of PIN |
 | HomeKit "Only people sharing this home" | Not achievable. Show a clear "not supported" message. | S |
@@ -32,28 +32,48 @@ Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `b
 2. **Client to server:** `setPairingCode` `{ outputId, code }`, session owner only like other control events. The server calls `airtunes.setPasscode(deviceKey, code)`.
 3. **Failure:** a `serverError` on wrong code or timeout. Receivers rate-limit; the fork already parses `BackOff` (`rtsp.js:1465-1470`), so surface it.
 4. **UI:** a code dialog in `index.html` and in the iOS app (feature parity rule). The TV shows a 4-digit code (Apple TV) or the user types a password.
-5. **Persistence.** Per receiver, keyed by the receiver's device id TXT value (stable across IP changes), storing `{ pairingId, privateKey, receiverIdentifier, receiverPublicKey }`. Store in a `.airplay-pairings/` directory next to `.matter-storage/` (`index.js:569`), one file per receiver, mode `0600`, directory `0700`, gitignored, never included in `config` or `state` broadcasts (same rule as the Matter pairing code). The fork needs an option to load and save these. **[est]** Without persistence the flow works, but the user re-enters a code every time speakers are selected, which is poor for a living-room appliance.
-6. **Tests:** every new event needs API test coverage, as with the rest of the API.
+5. **Persistence.** Per receiver, keyed by the receiver's device id TXT value (stable across IP changes), storing `{ pairingId, privateKey, receiverIdentifier, receiverPublicKey }`. Store in a `.airplay-pairings/` directory next to `.matter-storage/` (`index.js:615`), one file per receiver, mode `0600`, directory `0700`, under `BABELPOD_DATA_DIR` (`/data` on the firmware image, `docs/firmware-image.md:62`; the app directory otherwise), gitignored, never included in `config` or `state` broadcasts (same rule as the Matter pairing code). The fork needs an option to load and save these. **[est]** Without persistence the flow works, but the user re-enters a code every time speakers are selected, which is poor for a living-room appliance.
+6. **Key handling.** The Ed25519 private keys would be stored in plaintext, mode 0600, under `/data`. That is accepted on the Pi. A factory reset wipes `/data`, so every PIN receiver asks for a code again afterwards.
+7. **Forget this speaker.** A `forgetPairing` action (see API design) deletes that receiver's file and ends any session. Re-pairing replaces the stored key with a new one. The receiver may keep the old pairing entry until someone removes it on the receiver's side; I do not know whether tvOS or HomePod shows or limits such entries. **[unverified]**
+8. **Tests:** every new event needs API test coverage, as with the rest of the API.
 
 Password receivers (RAOP, digest auth, `rtsp.js:1272-1301`) need no key storage, only a saved password. Treat the password as a secret with the same 0600 rule.
 
 ### 1.3 "Only people sharing this home"
 
-- Receivers with HomeKit access control set the TXT record `acl=1`. pyatv treats that as pairing disabled: "only devices belonging to the same home (not supported by pyatv)" (`pyatv/protocols/airplay/utils.py:266-269`, pyatv `b277a4c`, 2026-06-19). **[src]** https://github.com/postlund/pyatv, checked 2026-12-21.
+- Receivers with HomeKit access control set the TXT record `acl=1`. pyatv treats that as pairing disabled: "only devices belonging to the same home (not supported by pyatv)" (`pyatv/protocols/airplay/utils.py:266-269`, pyatv `b277a4c`, 2026-06-19). **[src]** https://github.com/postlund/pyatv/blob/b277a4c8222ecdcbaab8a24e3e713ca44765adb4/pyatv/protocols/airplay/utils.py, checked 2026-12-21. That `acl=1` means "home members only" is pyatv's code comment; I found no Apple documentation, so treat the exact meaning as **unverified**.
 - Feature bit 46 is `SupportsHKPairingAndAccessControl` (same file, line 86). **[src]**
 - Joining a home needs a HomeKit identity authorised by the home's owner through Apple's iCloud-backed home membership. I found no open-source sender (pyatv, OwnTone, node_airtunes2) that does this. I could not find an Apple document describing it, so this is **unverified** beyond "no known non-Apple implementation". **[est]**
 - Recommendation: detect `acl=1` and show "This speaker only accepts devices in its Home. Change Speaker Access to Anyone on the Same Network in the Home app." Do not try to work around it.
+
+## API design (not implemented, needs Ben's sign-off)
+
+Follows `API.md` conventions: wrapped payloads, server-to-client nouns, client-to-server `set` verbs, session owner only, errors via `serverError`.
+
+| Event | Direction | Payload |
+| --- | --- | --- |
+| `pairingCode` | server to all clients | `{ outputId: "air:...", name: "Living Room TV", kind: "pin" \| "password", attempt: 1 }` |
+| `setPairingCode` | client to server (owner) | `{ outputId: "air:...", code: "1234" }` |
+| `forgetPairing` | client to server (owner) | `{ outputId: "air:..." }` |
+
+- `pairingCode` means "the receiver is waiting; show a code dialog". Clients show one dialog per `outputId` and close it on the next `output` broadcast that includes that id, or on `serverError`. A client that connects later gets it through `state` (a `pendingPairing` field), so late joiners are not stuck. The server never echoes the code back.
+- `setPairingCode`: `code` must be a string of 4 to 8 digits (PIN) or any non-empty string up to 64 characters (password); anything else is ignored. Unknown `outputId`, or an output not awaiting a code, is ignored. Not echoed and not logged.
+- `forgetPairing`: deletes the stored key for that receiver and releases it if active. The server answers with `status` (`"Forgot <name>"`).
+- Errors, all `serverError` with a `message`: wrong code (`"<name>: wrong code, try again"`, then a new `pairingCode` with `attempt` + 1, at most 3), receiver rate-limit (`"<name>: too many attempts, try again in N s"`, from the TLV `BackOff` the fork already parses), and no answer within 60 s (`"<name>: pairing timed out"`).
+- Adding fields to `state` and new events is additive, not a breaking change, but the repo workflow still asks for discussion before API changes. The iOS app must get the same dialogs.
 
 ## 2. PTP timing
 
 ### 2.1 What the evidence says about the tvOS 27 drop
 
-- Roon community thread (Oct 14 to Nov 9, 2026): Apple TV sessions on tvOS 27 end about 92 s in. Roon staff say the Apple TV sends a request on the AirPlay **event connection** about a minute in, Roon does not answer it, and the Apple TV closes the session about 30 s later. Staff say timing is not the cause and that switching to PTP would not change the outcome. A fix in Roon Early Access was reported working on Nov 9. **[src]** https://community.roonlabs.com/t/apple-tv-airplay-disconnection-after-92s-on-tvos-27-ref-pyrtlh/326789, checked 2026-12-21. This is vendor statement in a forum, not Apple documentation.
+- Roon community thread, Oct 14 to Nov 9, 2026: one poster, "benjamin" (staff status not confirmed), says the Apple TV "sometimes sends" a request on the AirPlay event connection about a minute into a session, and ends the session about 30 s after it goes unanswered. The same poster says PTP would not change the outcome. A different staff post says only that changes are in Early Access. The "fix works" report came from the original poster, not from Roon. **[src, secondary only]** https://community.roonlabs.com/t/apple-tv-airplay-disconnection-after-92s-on-tvos-27-ref-pyrtlh/326789, checked 2026-12-21. The cause is a forum claim; I found no Apple documentation or packet capture of our own.
 - Our fork opens the event socket and discards everything: `this.eventsocket.resume(); // receiver events are not used` (`lib/rtsp.js:1030-1033`). It never replies. **[code]**
-- pyatv answers every request on the event channel with `200 OK`, echoing `CSeq` and `Server`, plus `Audio-Latency: 0` (`pyatv/protocols/airplay/channels.py:60-97`). **[src]** https://github.com/postlund/pyatv
+- pyatv answers every request on the event channel with `200 OK`, echoing `CSeq` and `Server`, plus `Audio-Latency: 0` (`pyatv/protocols/airplay/channels.py:60-97`, pyatv `b277a4c`). **[src]** https://github.com/postlund/pyatv
 - HomePods on OS 27.0 and 27.2.1 have streamed 75+ minutes for us over NTP. **[user report, not re-verified]**
 
-So the drop looks like an unanswered event request, not NTP. This is cheap to test and does not need PTP.
+So an unanswered event request is a plausible cause, but only on secondary evidence. It is cheap to test and does not need PTP.
+
+**Encryption.** Replies on the event channel must be encrypted with the event channel's own keys, not the control-channel keys. pyatv derives them from the pair-verify shared secret with salt `Events-Salt` and infos `Events-Read-Encryption-Key` (outgoing) and `Events-Write-Encryption-Key` (incoming) (`pyatv/protocols/raop/protocols/airplayv2.py:21-23`, `:88-95`; `pyatv/auth/hap_channel.py:79-97`). **[src]** The fork already derives the same pair as `event_credentials` (`rtsp.js:1037-1055`; its `writeKey` uses the `...Read...` label, matching pyatv's outgoing key), but only from the transient-pairing session key `this.srp.computeK()`, and nothing reads or writes the socket with them. **[code]** For non-transient pairing the keys would come from pair-verify instead; not checked.
 
 ### 2.2 What AirPlay 2 PTP involves
 
@@ -99,7 +119,7 @@ Both are GitHub clones I read locally on 2026-12-21; line numbers are for those 
 
 ## 3. Recommendation and effort
 
-1. **Event-channel replies in the fork: S** (about half a day plus a fork release per CLAUDE.md steps). Answer each request with `200 OK`, echoing `CSeq`, as pyatv does. Needs the receiver's channel decrypted with the events keys the fork already derives (`rtsp.js:1037-1055`). Test on the Apple TV soak first.
+1. **Event-channel replies in the fork: S** (about half a day plus a fork release per CLAUDE.md steps). Answer each request with `200 OK`, echoing `CSeq`, as pyatv does. Needs the event socket's frames decrypted and the reply encrypted with `event_credentials` (see 2.1). Test on the Apple TV soak first.
 2. **PIN/code flow: M** (about 3 to 5 days): `pairingCode` / `setPairingCode` events, `API.md`, web and iOS dialogs, key persistence in the fork plus a new fork release, tests. Password-only receivers are a small subset. Needs an API-change discussion first.
 3. **`acl=1` message: S.** Pure UI/status, can ship with item 2 or alone.
 4. **PTP: L** (1 to 2 weeks, **[est]**). Skip for now.
