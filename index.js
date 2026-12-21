@@ -123,23 +123,6 @@ function quarantineCorruptConfig() {
   }
 }
 
-// Never run on defaults over a config file we could not read or set aside:
-// the next save would replace it.
-function exitBecauseConfigIsUnusable(message) {
-  console.error(`Fatal: ${message}`);
-  process.exit(1);
-}
-
-function quarantineCorruptConfig() {
-  const corruptPath = `${CONFIG_PATH}.corrupt`;
-  try {
-    fs.renameSync(CONFIG_PATH, corruptPath);
-    console.error(`Corrupt config file moved to ${corruptPath}`);
-  } catch (error) {
-    exitBecauseConfigIsUnusable(`corrupt config file ${CONFIG_PATH} could not be moved to ${corruptPath}: ${error.message}`);
-  }
-}
-
 function loadConfig() {
   try {
     const data = fs.readFileSync(CONFIG_PATH, 'utf8');
