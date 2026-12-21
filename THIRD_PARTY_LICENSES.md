@@ -4,11 +4,11 @@ Audit of every production dependency (`npm ls --omit=dev --all`, 119 packages, i
 
 ## Summary: compatibility with distributing the combined work under AGPL-3.0
 
-**Nothing found that is incompatible.** Every production dependency is permissive (MIT, ISC, BSD-3-Clause, Apache-2.0, Unlicense) except `airtunes2`, which is AGPL-3.0 and is the reason the combined work must be offered under AGPL-3.0 with source. Apache-2.0 (matter.js, mdns-js) is compatible with GPL-3.0/AGPL-3.0. There is no GPL-2.0-only, SSPL, proprietary, or field-of-use-restricted code in the production tree.
+**Nothing found that is incompatible, and there are no GPL packages in the production tree** (the only GPL-licensed code is the `aes_utils` C source inside `airtunes2`, GPL-2.0-or-later, covered below). Every production dependency is permissive (MIT, ISC, BSD-3-Clause, Apache-2.0, Unlicense) except `airtunes2`, which is AGPL-3.0 and is the reason the combined work must be offered under AGPL-3.0 with source. Apache-2.0 (matter.js, mdns-js) is compatible with GPL-3.0/AGPL-3.0. There is no GPL-2.0-only, SSPL, proprietary, or field-of-use-restricted code in the production tree.
 
 ### Ambiguous or needing attention
 
-1. `bluetoothctl` (and its dependency `node-pty`) was removed with Bluetooth input in PR 46; its missing-license question was removed rather than resolved.
+1. `bluetoothctl` (and its dependency `node-pty`) was removed with Bluetooth input in PR 46; its missing-license question was removed rather than resolved. The old `strip-ansi@3.0.1` and `ansi-regex@2.1.1` copies that came with it are gone too. The `strip-ansi@6.0.1` and `ansi-regex@5.0.1` copies still in the lock come only from dev dependencies (Jest and similar), so they are not shipped and not listed here.
 2. **BabelPod's own license.** `LICENSE.md` is MIT, copyright 2018 Andrew Faden (the upstream fork). `package.json` has no `license` field. MIT code can be included in an AGPL-3.0 combined work, but the MIT notice must be kept, and the combined firmware should state clearly that it is distributed under AGPL-3.0 (for example a short note in `LICENSE.md` or README, and `"license"` in `package.json`). This is a decision for the maintainers; this PR does not change it.
 3. **`airtunes2` license string.** `package.json` uses the non-SPDX value `AGPLv3` and the repository LICENSE is the full AGPL-3.0 text (GitHub detects AGPL-3.0). It does not say "or later". Treat it as AGPL-3.0-only unless the author says otherwise.
 4. **`airtunes2` native sources carry mixed headers** (details below). Files with Apple's sample-code license are in the package but are **not compiled** on any platform.
@@ -155,7 +155,7 @@ Sorted by license, then name. "Source" is the repository URL from package metada
 | big-integer | 1.6.52 | Unlicense | https://github.com/peterolson/BigInteger.js |
 | stream-buffers | 2.2.0 | Unlicense | https://github.com/samcday/node-stream-buffer |
 
-Counts: MIT 106, Apache-2.0 10, ISC 4, BSD-3-Clause 1, Unlicense 2, AGPL-3.0 1.
+Counts: MIT 101, Apache-2.0 10, ISC 4, BSD-3-Clause 1, Unlicense 2, AGPL-3.0 1.
 
 ## How this was produced
 
