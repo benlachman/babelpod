@@ -30,7 +30,7 @@ const { resolveDefaultInputId, parsePcmDevices, applyAirplayAnnouncement, applyA
 const {
   SilenceAutoOff, IdleAutoOff, idleLimitShouldBeActive, createIdleAutoOffTrigger
 } = require('./lib/turntable');
-const { validConfigSettings, rejectedSettingsMessage, VALIDATED_CONFIG_KEYS } = require('./lib/configSettings');
+const { validConfigSettings, rejectedSettingsMessage, VALIDATED_CONFIG_KEYS, configFromFile } = require('./lib/configSettings');
 const { writeFileAtomically } = require('./lib/atomicWrite');
 const { prepareDataDirectory, migrateLegacyData, removeStaleTemporaryFiles } = require('./lib/dataDirectory');
 const { MatterPlugController, matterLogLevelFromEnvironment } = require('./lib/plugController');
@@ -142,14 +142,10 @@ function loadConfig() {
     for (const key of Object.keys(DEFAULT_CONFIG)) {
       if (key in parsed) clean[key] = parsed[key];
     }
-    // Hand-edited values the server would reject over the socket fall back to defaults
-    const validSettings = validConfigSettings(clean, DEFAULT_CONFIG);
-    for (const key of VALIDATED_CONFIG_KEYS) {
-      if (key in clean && !(key in validSettings)) {
-        console.warn(`Ignoring invalid ${key} in config file (${JSON.stringify(clean[key])}); using default ${DEFAULT_CONFIG[key]}`);
-        delete clean[key];
-      }
-    }
+    // Normalise what older versions accepted; unusable values fall back to defaults
+    const loadedSettings = configFromFile(clean, DEFAULT_CONFIG, console.warn);
+    for (const key of VALIDATED_CONFIG_KEYS) delete clean[key];
+    Object.assign(clean, loadedSettings);
     config = { ...DEFAULT_CONFIG, ...clean };
     // Even a rejected name counts: the file keeps what the user wrote until their next save
     configHadDisplayName = 'displayName' in parsed;

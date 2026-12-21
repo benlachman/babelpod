@@ -285,7 +285,7 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 | `defaultOutputVolumes` | object of `{ outputId: number }`; entries are rounded and clamped to 0–100, malformed entries dropped |
 | `autoconnectEnabled` | boolean |
 | `autoconnectThreshold` | number, greater than 0 and at most 1 (linear RMS) |
-| `allowedHosts` | array of at most 32 strings, each at most 253 characters of letters, digits, `-`, `.`, `:` and `[` `]` (IPv6 literals); entries are trimmed, lowercased, ports stripped, blanks dropped; any invalid entry ignores the whole value |
+| `allowedHosts` | array of at most 32 strings, each at most 253 characters of letters, digits, `-`, `_`, `.`, `:` and `[` `]` (IPv6 literals); entries are trimmed, lowercased, ports stripped, blanks dropped; any invalid entry ignores the whole value |
 | `autoOffEnabled` | boolean |
 | `autoOffSilenceMinutes` | integer, 1–240 |
 | `autoOffSilenceThresholdDb` | number, −90 to −20 dBFS |
@@ -293,9 +293,26 @@ Invalid values are **rejected, never clamped**: that key is ignored and the prev
 | `autoOffIdleEnabled` | boolean |
 | `autoOffIdleMinutes` | integer, 15–240 |
 
-**Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load the same rule applies; a broken pair falls back to the defaults (−43 / −62) with a warning per key.
+**Noise floor / threshold pair rule.** `autoOffNoiseFloorDb` must be at least **3 dB below** `autoOffSilenceThresholdDb` (`floor ≤ threshold − 3`); otherwise there is no dead band and silence auto-off would never fire. The rule is checked after both fields in the payload are applied, against the stored value of whichever one the payload omits, so a payload that moves both works. If the resulting pair breaks the rule, **both** are ignored and the stored pair is kept. On config load a broken pair is kept as stored and warned about (see below).
 
-**Behavior change on load.** Every rule in this table also applies when `babelpod.config.json` loads (previously only some auto-off keys were checked). An invalid value falls back to its default **in memory only**, with one warning per key; the file is not rewritten because of it and changes only when a client next saves settings. 
+**Loading the config file is lenient.** The table is enforced strictly on `setConfig`. When `babelpod.config.json` loads, an upgrade keeps what an older version accepted (see "Values from older versions" below); a value that is unusable falls back to its default **in memory only**, with one warning per key. The file is not rewritten because of it; it changes only when a client next saves settings. Startup saves (`unitId`, a default `displayName`) write only the keys they add, merged into the file's parsed contents; the file is re-serialised (formatting is normalised), not kept byte-for-byte, but no stored value changes.
+
+##### Values from older versions
+
+| Key | Accepted on load | Normalised to |
+| --- | --- | --- |
+| `autoconnectEnabled`, `autoOffEnabled` | any value | `true` if truthy (`true`, `1`, `"true"`), else `false` |
+| `defaultVolume`, `autoconnectThreshold`, `autoOffSilenceMinutes`, `autoOffNoiseFloorDb` | numbers or numeric strings | the number |
+| `defaultVolume` | any finite number | clamped to 0–100 |
+| `autoconnectThreshold` | `0` | `0.002` (what the old `\|\| 0.002` fallback gave); above 1 clamps to 1; negative falls back to the default |
+| `autoOffSilenceMinutes` | any number | rounded; above 240 clamped to 240; below 1 falls back to the default |
+| `autoOffNoiseFloorDb` | any finite number, including the old UI's −90…0 | kept as stored |
+| `autoOffNoiseFloorDb` / `autoOffSilenceThresholdDb` pair | a floor within 3 dB of, or above, the threshold | kept as stored (silence auto-off then never fires), with one warning to fix it the next time these are edited. The pair is checked with the file's own values merged over the defaults |
+| `displayName` | any string | truncated to 64 characters |
+| `defaultInputId`, `defaultOutputIds` | any string / array of strings | kept (no length caps); non-string entries dropped |
+| `defaultOutputVolumes` | any | kept as stored (only `setConfig` sanitises it) |
+| `allowedHosts` | array of strings | each invalid entry is dropped with its own warning and the valid ones are kept (no 32-entry cap; `_` is allowed); a value that is not an array becomes `[]` |
+| `autoOffSilenceThresholdDb`, `autoOffIdleEnabled`, `autoOffIdleMinutes` | strict, as in the previous version | invalid falls back to the default |
 
 Not accepted by `setConfig` (ignored): `unitId`, `inputGainDb` (use `setInputGain`), `airplay2Enabled`, and the plug fields `turntablePlugEnabled` / `turntablePlugPairingCode`.
 

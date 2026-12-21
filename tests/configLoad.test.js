@@ -90,21 +90,29 @@ describe('config loading validation', () => {
     expect(config.standardError).toContain('Ignoring invalid autoOffSilenceThresholdDb in config file (-10)');
     expect(config.standardError).toContain('Ignoring invalid autoOffIdleMinutes in config file (0)');
   });
-  test('an invalid noise floor falls back to the default with one warning naming key and value', async () => {
-    for (const invalid of ['-62', -20, null]) {
+  test('a noise floor that is not a number falls back to the default with one warning naming key and value', async () => {
+    for (const invalid of ['loud', null, {}]) {
       const config = await loadedConfigFor({ autoOffNoiseFloorDb: invalid });
       expect(config.autoOffNoiseFloorDb).toBe(-62);
       const warnings = config.standardError.split('\n').filter(line => line.includes('Ignoring invalid autoOffNoiseFloorDb'));
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(`(${JSON.stringify(invalid)})`);
     }
+  }, 30000);
+
+  test('a stored pair without a dead band is kept as is, with one warning', async () => {
+    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55 });
+    expect(config.autoOffSilenceThresholdDb).toBe(-55);
+    expect(config.autoOffNoiseFloorDb).toBe(-55);
+    expect(config.standardError.match(/silence auto-off will not fire/g)).toHaveLength(1);
+    const oldUiFloor = await loadedConfigFor({ autoOffNoiseFloorDb: -10 });
+    expect(oldUiFloor.autoOffNoiseFloorDb).toBe(-10);
   });
 
-  test('a noise floor at or above the threshold is rejected with the threshold', async () => {
-    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55 });
-    expect(config.autoOffSilenceThresholdDb).toBe(-43);
-    expect(config.autoOffNoiseFloorDb).toBe(-62);
-    expect(config.standardError).toContain('Ignoring invalid autoOffNoiseFloorDb in config file (-55)');
+  test('a stored threshold with no stored floor is checked against the file merged over defaults', async () => {
+    const config = await loadedConfigFor({ autoOffSilenceThresholdDb: -70 });
+    expect(config.autoOffSilenceThresholdDb).toBe(-70);
+    expect(config.standardError).not.toContain('Ignoring invalid');
   });
 
   test('a valid noise floor and threshold pair is kept', async () => {
@@ -115,27 +123,47 @@ describe('config loading validation', () => {
 
   test('rejected values fall back in memory only: the file is not rewritten at startup', async () => {
     const fileContents = {
-      unitId: '0123456789abcdef', displayName: 'x'.repeat(65), defaultVolume: 500,
+      unitId: '0123456789abcdef', displayName: 'x'.repeat(65), defaultVolume: 'loud',
       autoOffNoiseFloorDb: -10, allowedHosts: ['bad host!']
     };
     const config = await loadedConfigFor(fileContents);
     expect(config.defaultVolume).toBe(50);
     expect(config.displayName).not.toBe('x'.repeat(65));
     expect(config.allowedHosts).toEqual([]);
-    expect(config.standardError).toContain('Ignoring invalid defaultVolume in config file (500)');
-    expect(config.standardError).toContain('Ignoring invalid allowedHosts in config file');
+    expect(config.standardError).toContain('Ignoring invalid defaultVolume in config file ("loud")');
+    expect(config.standardError).toContain('Ignoring invalid allowedHosts entry in config file');
     expect(config.fileAfterStart).toBe(JSON.stringify(fileContents));
   });
 
   test('the first-start unitId save adds only unitId and leaves rejected values in the file untouched', async () => {
     const fileContents = {
-      displayName: 'Kept Name', autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55, defaultVolume: 500
+      displayName: 'Kept Name', autoOffSilenceThresholdDb: -55, autoOffNoiseFloorDb: -55, defaultVolume: 'loud'
     };
     const config = await loadedConfigFor(fileContents);
-    expect(config.autoOffNoiseFloorDb).toBe(-62); // in memory the defaults apply
+    expect(config.defaultVolume).toBe(50); // in memory the default applies
     expect(config.unitId).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.parse(config.fileAfterStart)).toEqual({ ...fileContents, unitId: config.unitId });
     expect(config.fileAfterStart).toContain('"autoOffNoiseFloorDb": -55');
   });
 
+
+  test('allowedHosts from an older version keep every valid entry, including underscores', async () => {
+    const config = await loadedConfigFor({ allowedHosts: ['my_pi.home', 'music.home', 'bad host', 7] });
+    expect(config.allowedHosts).toEqual(['my_pi.home', 'music.home']);
+    expect(config.standardError.match(/Ignoring invalid allowedHosts entry/g)).toHaveLength(2);
+  });
+
+  test('values an older version accepted are normalised in memory', async () => {
+    const config = await loadedConfigFor({
+      autoconnectEnabled: 1, autoOffEnabled: 'true', defaultVolume: '65', autoconnectThreshold: 0,
+      autoOffSilenceMinutes: 999, autoOffNoiseFloorDb: '-70', displayName: 'n'.repeat(80)
+    });
+    expect(config.autoconnectEnabled).toBe(true);
+    expect(config.autoOffEnabled).toBe(true);
+    expect(config.defaultVolume).toBe(65);
+    expect(config.autoconnectThreshold).toBe(0.002);
+    expect(config.autoOffSilenceMinutes).toBe(240);
+    expect(config.autoOffNoiseFloorDb).toBe(-70);
+    expect(config.displayName).toBe('n'.repeat(64));
+  });
 });
