@@ -102,9 +102,8 @@ The turntable's power outlet is a Matter smart plug commissioned onto BabelPod's
 
 ### Process Management
 
-`arecord` processes can fail with "Device or resource busy" — the server handles this with:
+`arecord` can fail (for example "Device or resource busy"); the server handles it with:
 - SIGTERM with SIGKILL fallback for cleanup
-- Orphaned process cleanup via `pkill` before starting new instances
 - No in-process retry: when the current `arecord` exits for any reason (a busy device included), the server tells clients, exits with status 1, and systemd restarts it (`Restart=always`, `RestartSec=5`)
 
 ## Companion iOS/macOS App
