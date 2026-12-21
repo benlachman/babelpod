@@ -12,6 +12,7 @@ loop_device=
 failures=0
 
 cleanup() {
+  umount "$mount_point/dev" 2>/dev/null || true
   umount "$mount_point/mnt" 2>/dev/null || true
   umount "$boot_mount_point" 2>/dev/null || true
   umount "$mount_point" 2>/dev/null || true
@@ -81,6 +82,7 @@ reference_script="require('crypto').createHash('sha256').update(process.argv[1].
 cpuinfo_directory=$scratch_directory/cpuinfo
 mkdir "$cpuinfo_directory"
 mount --bind "$cpuinfo_directory" "$mount_point/mnt"
+mount --bind /dev "$mount_point/dev"  # the script redirects to /dev/null
 cli=/opt/babelpod/lib/unitIdentity.js
 check "lib/unitIdentity.js (with its CLI) is in the image" grep -q -- '--hostname-suffix' "$mount_point$cli"
 for serial in 100000001234abcd 00000000DEADBEEF 10000000ABCDEF01 ffffffffffffffff; do
@@ -97,6 +99,7 @@ printf 'Serial\t\t: 0000000000000000\n' > "$cpuinfo_directory/cpuinfo"
 chroot "$mount_point" /usr/local/bin/node "$cli" --hostname-suffix --cpuinfo /mnt/cpuinfo >/dev/null 2>&1
 check "the CLI exits 1 on an all-zero serial" test "$?" -eq 1
 check "airspin-set-hostname leaves the hostname alone on an all-zero serial" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --suffix-from-cpuinfo /mnt/cpuinfo"
+umount "$mount_point/dev"
 umount "$mount_point/mnt"
 check "an all-zero serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 0000000000000000"
 check "a short serial is rejected" bash -c "! chroot '$mount_point' /usr/local/sbin/airspin-set-hostname --shell-suffix-for 1234"
