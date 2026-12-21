@@ -905,7 +905,8 @@
       socket.on("serverError", (d) => {
         showError(d.message);
         // The server rejected the settings just sent: show why beside the form
-        const answersSettingsSave = d.message.startsWith("Not saved") || d.message.endsWith("; not saved.");
+        const answersSettingsSave = d.message.startsWith("Not saved") || d.message.endsWith("; not saved.") ||
+          d.message === "Failed to save settings";
         if (waitingForConfigConfirmation && answersSettingsSave) {
           waitingForConfigConfirmation = false;
           if (saveConfirmationTimeout) clearTimeout(saveConfirmationTimeout);

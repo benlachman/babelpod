@@ -627,6 +627,16 @@ describe('Web UI — settings ranges match the server', () => {
     expect(field('autoOffPairNotice').style.display).toBe('');
   });
 
+  test('"Failed to save settings" answers a pending save at once', () => {
+    field('settingsDisplayName').value = 'New';
+    save();
+    expect(field('saveSettingsButton').disabled).toBe(true);
+    fire('serverError', { message: 'Failed to save settings' });
+    expect(field('settingsError').textContent).toBe('Failed to save settings');
+    expect(field('saveSettingsButton').disabled).toBe(false);
+    expect(field('saveSettingsButton').textContent).toBe('Save Settings');
+  });
+
   test('only a "not saved" serverError answers a pending save', () => {
     field('settingsDisplayName').value = 'New';
     save();
