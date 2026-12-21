@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: streaming-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   streaming:
     name: streaming (${{ matrix.label }})
@@ -25,14 +29,14 @@ jobs:
             image: mikebrady/shairport-sync@sha256:033187aee0de4bb218d33c913c52f9a01a4f0255a316108e28ceea1cff4c2763
             expect_airplay2: '0'
             advertise_airplay_port: '5000'
-            require_audio: '1'
+            expect_rejection: '0'
           - label: airplay2
             # shairport-sync 5.8.2, AirPlay 2 build (nqptp is inside the image)
             image: mikebrady/shairport-sync@sha256:f1529bbaada3cadfb4138200689f738b34be2a5ca8eb8493e1288a8c65b11b35
             expect_airplay2: '1'
             # shairport-sync answers BabelPod's AirPlay 2 SETUP with 400 ("can not handle NTP streams"),
-            # so this run verifies discovery, pairing and SETUP, not audio. See README.
-            require_audio: '0'
+            # so this run asserts pairing, SETUP and that exact refusal, not audio. See README.
+            expect_rejection: '1'
     env:
       RECEIVER_NAME: BabelPodTestReceiver
       RECEIVER_DIRECTORY: ${{ github.workspace }}/receiver
@@ -84,7 +88,7 @@ jobs:
           STREAMING_CAPTURE_FIFO: ${{ env.RECEIVER_DIRECTORY }}/audio.pipe
           STREAMING_CONTAINER: receiver
           STREAMING_ADVERTISE_AIRPLAY_PORT: ${{ matrix.advertise_airplay_port }}
-          STREAMING_REQUIRE_AUDIO: ${{ matrix.require_audio }}
+          STREAMING_EXPECT_REJECTION: ${{ matrix.expect_rejection }}
           STREAMING_SECONDS: '60'
           STREAMING_OUTPUT_DIRECTORY: ${{ github.workspace }}/streaming-output/${{ matrix.label }}
         run: node tests/streaming/run.js
@@ -112,3 +116,4 @@ jobs:
             streaming-output/${{ matrix.label }}/babelpod.log
             streaming-output/${{ matrix.label }}/receiver.log
           if-no-files-found: warn
+          retention-days: 7

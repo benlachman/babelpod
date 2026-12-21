@@ -1,8 +1,8 @@
 /*
   Hardware-free streaming test: BabelPod -> real AirPlay receiver (shairport-sync).
 
-  Starts the real server with a stand-in `arecord` that loops a 1 kHz tone,
-  selects the receiver as an output over Socket.IO, streams for a while, and
+  Starts the real server with a stand-in `arecord` that loops a stereo tone
+  (1 kHz left, 1.5 kHz right), selects the receiver as an output over Socket.IO, streams for a while, and
   checks the PCM the receiver decoded. The receiver runs in a container
   (see .github/workflows/streaming.yml); its "pipe" output backend writes the
   decoded audio to the FIFO named by STREAMING_CAPTURE_FIFO.
@@ -19,7 +19,11 @@
                                a RAOP-only speaker with AirPlay discovery would, so BabelPod's
                                RAOP path runs against a real RAOP receiver.
     STREAMING_CONTAINER        container name, for `docker logs` (sender identifiers)
-    STREAMING_REQUIRE_AUDIO    "0" if a run with no audio arriving is acceptable (default "1")
+    STREAMING_EXPECT_REJECTION "1" when the receiver is known to refuse the stream after the
+                               handshake (AirPlay 2 against shairport-sync, see README): then the
+                               job asserts the handshake and the expected refusal instead of
+                               audio, and fails if audio ever arrives. Default "0".
+    STREAMING_STOP_CONTAINER   "1" to remove STREAMING_CONTAINER when the test ends (local runs)
     STREAMING_SECONDS          how long to stream (default 60)
     STREAMING_OUTPUT_DIRECTORY where to write artifacts (default streaming-output/<label>)
 */
@@ -37,22 +41,20 @@ const receiverName = process.env.STREAMING_RECEIVER_NAME || 'BabelPodTestReceive
 const captureFifo = process.env.STREAMING_CAPTURE_FIFO;
 const containerName = process.env.STREAMING_CONTAINER;
 const advertiseAirplayPort = Number(process.env.STREAMING_ADVERTISE_AIRPLAY_PORT || 0);
-// STREAMING_REQUIRE_AUDIO=0 accepts a run where no audio arrives (AirPlay 2 against
-// shairport-sync, see README), but still checks any audio that does arrive
-const requireAudio = process.env.STREAMING_REQUIRE_AUDIO !== '0';
+const expectRejection = process.env.STREAMING_EXPECT_REJECTION === '1';
 const streamSeconds = Number(process.env.STREAMING_SECONDS || 60);
 const outputDirectory = path.resolve(process.env.STREAMING_OUTPUT_DIRECTORY || path.join('streaming-output', label));
 const serverPort = 3998;
 
-// Pass/fail thresholds
-const LEVEL_TOLERANCE_DB = 3;
-const MINIMUM_FREQUENCY_SHARE = 0.8;
+// Pass/fail thresholds (observed values are in the README)
+const LEVEL_TOLERANCE_DB = 1;
+const MINIMUM_TONE_SNR_DB = 40;
 const FREQUENCY_TOLERANCE_HERTZ = 15;
-const GAP_WINDOW_MILLISECONDS = 10;
-const GAP_THRESHOLD_DBFS = -50;
-const MAXIMUM_GAP_MILLISECONDS = 100;
-const STARTUP_ALLOWANCE_SECONDS = 15;
+const MAXIMUM_SILENT_RUN_MILLISECONDS = 20;
+const MINIMUM_ACTIVE_SECONDS = 55;
+const SETTLING_SECONDS = 2; // after the first audible frame, before judging tone purity
 const FIRST_AUDIO_TIMEOUT_SECONDS = 20;
+const CHANNEL_NAMES = ['left', 'right'];
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 async function waitUntil(condition, timeoutMilliseconds) {
@@ -131,15 +133,33 @@ function extractIdentifierLines(log) {
   return [...found];
 }
 
+// AirPlay 2 against shairport-sync: the receiver completes HAP transient pairing, reads the
+// encrypted SETUP, then refuses it with a 400 because it only supports PTP timing and
+// node_airtunes2 sends NTP. Anything else is a different failure.
+function airplay2RejectionFailures(receiverLog) {
+  const failures = [];
+  const pairingRequests = (receiverLog.match(/handle_pair_setup Content-Length/g) || []).length;
+  if (pairingRequests < 2) failures.push(`HAP transient pairing did not complete: the receiver saw ${pairingRequests} pair-setup requests, expected 2`);
+  const setupIndex = receiverLog.search(/received an RTSP Packet of type "SETUP"/);
+  if (setupIndex < receiverLog.lastIndexOf('handle_pair_setup Content-Length') || setupIndex < 0) {
+    failures.push('the receiver never read an encrypted SETUP after pairing');
+  }
+  const ntpIndex = receiverLog.indexOf('can not handle NTP streams');
+  const errorResponses = [...receiverLog.matchAll(/Response Code: ([45]\d\d)/g)].map((match) => ({ code: match[1], index: match.index }));
+  if (ntpIndex < 0) failures.push('the receiver did not refuse the stream for the expected reason (NTP timing)');
+  if (errorResponses.length !== 1 || errorResponses[0].code !== '400' || errorResponses[0].index < ntpIndex) {
+    failures.push(`expected exactly one 400 response, after the NTP warning; receiver sent: ${errorResponses.map((response) => response.code).join(', ') || 'none'}`);
+  }
+  return failures;
+}
+
 async function main() {
   fs.mkdirSync(outputDirectory, { recursive: true });
   const workDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'babelpod-streaming-'));
   const failures = [];
   const check = (condition, message) => { if (!condition) failures.push(message); };
 
-  // Input: a 10 second tone file, looped by the stand-in arecord
-  const toneFile = path.join(workDirectory, 'tone.raw');
-  fs.writeFileSync(toneFile, audio.generateTone(10));
+  // Input: the stand-in arecord generates and loops the stereo test tone
   const binDirectory = path.join(workDirectory, 'bin');
   fs.mkdirSync(binDirectory);
   fs.writeFileSync(path.join(binDirectory, 'arecord'),
@@ -165,7 +185,6 @@ async function main() {
     env: {
       ...process.env,
       PATH: `${binDirectory}${path.delimiter}${process.env.PATH}`,
-      STREAMING_TONE_FILE: toneFile,
       BABEL_PORT: String(serverPort),
       DISABLE_PCM: '1',
     },
@@ -212,39 +231,39 @@ async function main() {
 
     socket.emit('setInput', { id: 'plughw:9,9' }); // served by the stand-in arecord
     await waitForEvent(socket, 'input', (payload) => payload.id === 'plughw:9,9', 10000);
-    // Early mDNS announcements can carry only a link-local IPv6 address, which
-    // cannot be connected to; BabelPod replaces it once the IPv4 record arrives
+    // Early mDNS announcements can carry only a link-local IPv6 address, which cannot be
+    // connected to, and BabelPod does not retry a session started on it. The address is not
+    // in the Socket.IO API, so read it from BabelPod's own discovery log line.
+    // TODO(#59): drop this wait once a session started on a link-local address is retried.
     const receiverHasIpv4Address = () => {
       const announcements = [...serverLogText.matchAll(/(?:discovered: .+ at|moved from \S+ to) (\S+)/g)];
       return /^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(announcements.at(-1)?.[1] || '');
     };
-    await waitUntil(receiverHasIpv4Address, 30000);
+    if (!await waitUntil(receiverHasIpv4Address, 30000)) throw new Error('BabelPod never learned an IPv4 address for the receiver (see #59)');
 
-    // Full volume (0 dB at the receiver) has to be set before the output is
-    // selected: a setVolume sent while the session is still connecting is lost
+    // TODO(#58): set the volume after selecting the output once a setVolume sent while the
+    // session is connecting is no longer lost. Full volume (0 dB at the receiver) goes first.
     socket.emit('setVolume', { value: 100 });
     socket.emit('setOutput', { ids: [receiverId] });
 
     const streamStartedAt = Date.now();
-    const audioArrived = await waitUntil(() => capture.totalBytes > 0, FIRST_AUDIO_TIMEOUT_SECONDS * 1000);
-    if (audioArrived || requireAudio) await sleep(streamSeconds * 1000);
+    await waitUntil(() => capture.totalBytes > 0, FIRST_AUDIO_TIMEOUT_SECONDS * 1000);
+    // Stream for the full duration unless the receiver is expected to refuse
+    if (capture.totalBytes > 0 || !expectRejection) await sleep(streamSeconds * 1000);
     const bytesAtStop = capture.totalBytes;
     const streamStoppedAt = Date.now();
     socket.emit('setOutput', { ids: [] });
     await sleep(2000);
-
-    // ---- Analysis ----
-    const pcm = fs.readFileSync(rawPath).subarray(0, bytesAtStop);
-    const frameCount = Math.floor(pcm.length / audio.BYTES_PER_FRAME);
-    const windowLevels = audio.windowLevels(pcm, GAP_WINDOW_MILLISECONDS);
-    const firstAudibleWindow = windowLevels.findIndex((level) => level > GAP_THRESHOLD_DBFS);
-    if (requireAudio) check(firstAudibleWindow >= 0, 'no audible audio reached the receiver (capture is silent or empty)');
 
     const identifiersLog = containerName ? dockerLogs() : '';
     const identifierLines = extractIdentifierLines(identifiersLog);
     fs.writeFileSync(path.join(outputDirectory, 'receiver.log'), identifiersLog);
     fs.writeFileSync(path.join(outputDirectory, 'sender-identifiers.txt'), `${identifierLines.join('\n')}\n`);
 
+    const pcm = fs.readFileSync(rawPath).subarray(0, bytesAtStop);
+    const frameCount = audio.frameCountOf(pcm);
+    const firstFrame = audio.firstAudibleFrame(pcm);
+    const audioArrived = firstFrame >= 0; // analysed, non-silent audio, not merely bytes
     summary = {
       label,
       capturedSeconds: frameCount / audio.SAMPLE_RATE,
@@ -254,46 +273,46 @@ async function main() {
       senderIdentifiers: identifierLines,
       audioStreamed: audioArrived,
     };
-    if (!audioArrived && !requireAudio) {
-      summary.noAudioNote = 'no audio arrived; only the handshake was verified';
-      check(identifierLines.some((line) => line.startsWith('SETUP sessionUUID')),
-        'the AirPlay 2 handshake never reached SETUP at the receiver');
+
+    if (expectRejection) {
+      check(!audioArrived, 'AirPlay 2 audio now accepted: switch this job to full analysis (remove STREAMING_EXPECT_REJECTION)');
+      failures.push(...airplay2RejectionFailures(identifiersLog));
+      check(serverErrors.every((message) => /disconnected/.test(message)), `unexpected BabelPod errors: ${serverErrors.join('; ')}`);
+    } else {
+      check(audioArrived, 'no audible audio reached the receiver (capture is silent or empty)');
     }
 
-    if (firstAudibleWindow >= 0) {
-      const activeStartFrame = Math.round(firstAudibleWindow * GAP_WINDOW_MILLISECONDS / 1000 * audio.SAMPLE_RATE);
-      const activeLevels = windowLevels.slice(firstAudibleWindow);
-      const activeSeconds = (frameCount - activeStartFrame) / audio.SAMPLE_RATE;
-      const overallLevel = audio.rmsDbfs(pcm, activeStartFrame, frameCount);
-      const middleFrame = activeStartFrame + Math.floor((frameCount - activeStartFrame) / 2);
-      const analysisEnd = Math.min(frameCount, middleFrame + audio.SAMPLE_RATE);
-      const dominant = audio.dominantFrequency(pcm, middleFrame, analysisEnd, { lowHertz: 100, highHertz: 4000 });
-      const longestGap = audio.longestGapMilliseconds(activeLevels, GAP_WINDOW_MILLISECONDS, GAP_THRESHOLD_DBFS);
+    if (audioArrived && !expectRejection) {
+      const activeSeconds = (frameCount - firstFrame) / audio.SAMPLE_RATE;
+      const longestSilentRun = audio.longestSilentRunMilliseconds(pcm, firstFrame, frameCount);
       const arrivalGaps = capture.arrivals.slice(1).map((arrival, index) => arrival.atMilliseconds - capture.arrivals[index].atMilliseconds);
-      const longestArrivalGap = arrivalGaps.length ? Math.max(...arrivalGaps) : null;
-      const startupSeconds = (capture.arrivals[0]?.atMilliseconds - streamStartedAt) / 1000;
-
       Object.assign(summary, {
-        firstAudioAfterSeconds: Number(startupSeconds.toFixed(2)),
+        firstAudioAfterSeconds: Number(((capture.arrivals[0].atMilliseconds - streamStartedAt) / 1000).toFixed(2)),
         activeSeconds: Number(activeSeconds.toFixed(2)),
         expectedRmsDbfs: Number(audio.TONE_RMS_DBFS.toFixed(2)),
-        measuredRmsDbfs: Number(overallLevel.toFixed(2)),
-        dominantFrequencyHertz: dominant.frequencyHertz,
-        dominantFrequencyShare: Number(dominant.share.toFixed(4)),
-        longestSilentGapMilliseconds: longestGap,
-        longestArrivalGapMilliseconds: longestArrivalGap,
+        longestSilentRunMilliseconds: Number(longestSilentRun.toFixed(2)),
+        longestArrivalGapMilliseconds: Math.max(...arrivalGaps),
       });
+      check(activeSeconds >= MINIMUM_ACTIVE_SECONDS, `only ${activeSeconds.toFixed(1)} s of audio arrived in a ${streamSeconds} s stream (need ${MINIMUM_ACTIVE_SECONDS})`);
+      check(longestSilentRun <= MAXIMUM_SILENT_RUN_MILLISECONDS, `longest silent run ${longestSilentRun.toFixed(1)} ms exceeds ${MAXIMUM_SILENT_RUN_MILLISECONDS} ms`);
 
-      check(Math.abs(overallLevel - audio.TONE_RMS_DBFS) <= LEVEL_TOLERANCE_DB,
-        `RMS level ${overallLevel.toFixed(2)} dBFS is not within ${LEVEL_TOLERANCE_DB} dB of ${audio.TONE_RMS_DBFS.toFixed(2)} dBFS`);
-      check(Math.abs(dominant.frequencyHertz - audio.TONE_FREQUENCY_HERTZ) <= FREQUENCY_TOLERANCE_HERTZ,
-        `dominant frequency ${dominant.frequencyHertz} Hz is not ${audio.TONE_FREQUENCY_HERTZ} Hz`);
-      check(dominant.share >= MINIMUM_FREQUENCY_SHARE,
-        `only ${(dominant.share * 100).toFixed(1)}% of the signal is at the dominant frequency`);
-      check(longestGap <= MAXIMUM_GAP_MILLISECONDS,
-        `longest silent gap ${longestGap} ms exceeds ${MAXIMUM_GAP_MILLISECONDS} ms`);
-      check(activeSeconds >= streamSeconds - STARTUP_ALLOWANCE_SECONDS,
-        `only ${activeSeconds.toFixed(1)} s of audio arrived in a ${streamSeconds} s stream`);
+      // Each channel must carry its own tone, cleanly, at the expected level
+      const settledFrame = Math.min(frameCount, firstFrame + SETTLING_SECONDS * audio.SAMPLE_RATE);
+      CHANNEL_NAMES.forEach((name, channel) => {
+        const hertz = audio.CHANNEL_TONE_HERTZ[channel];
+        const level = audio.rmsDbfs(pcm, channel, firstFrame, frameCount);
+        const middleFrame = settledFrame + Math.floor((frameCount - settledFrame) / 2);
+        const dominant = audio.dominantFrequency(pcm, channel, middleFrame, Math.min(frameCount, middleFrame + audio.SAMPLE_RATE));
+        let worstSnr = Infinity;
+        for (let start = settledFrame; start + audio.SAMPLE_RATE <= frameCount; start += audio.SAMPLE_RATE) {
+          worstSnr = Math.min(worstSnr, audio.toneSnrDb(pcm, channel, start, start + audio.SAMPLE_RATE, hertz));
+        }
+        summary[name] = { expectedHertz: hertz, measuredRmsDbfs: Number(level.toFixed(2)), dominantHertz: dominant, worstOneSecondSnrDb: Number(worstSnr.toFixed(1)) };
+        check(Math.abs(level - audio.TONE_RMS_DBFS) <= LEVEL_TOLERANCE_DB,
+          `${name} RMS level ${level.toFixed(2)} dBFS is not within ${LEVEL_TOLERANCE_DB} dB of ${audio.TONE_RMS_DBFS.toFixed(2)} dBFS`);
+        check(Math.abs(dominant - hertz) <= FREQUENCY_TOLERANCE_HERTZ, `${name} dominant frequency ${dominant} Hz is not ${hertz} Hz`);
+        check(worstSnr >= MINIMUM_TONE_SNR_DB, `${name} tone is only ${worstSnr.toFixed(1)} dB above everything else in its worst second (need ${MINIMUM_TONE_SNR_DB})`);
+      });
     }
 
     // The sender must have used the AirPlay generation this run is meant to cover
@@ -311,6 +330,7 @@ async function main() {
     server.kill('SIGTERM');
     capture.stop();
     serverLog.end();
+    if (process.env.STREAMING_STOP_CONTAINER === '1' && containerName) spawnSync('docker', ['rm', '-f', containerName], { stdio: 'ignore' });
   }
 
   summary.failures = failures;

@@ -5,106 +5,125 @@
 
 const SAMPLE_RATE = 44100;
 const BYTES_PER_FRAME = 4;
+const BYTES_PER_SAMPLE = 2;
 const FULL_SCALE = 32768;
 const SILENCE_FLOOR_DBFS = -90;
 
-const TONE_FREQUENCY_HERTZ = 1000;
+// Different tones on the two channels, so a swap, a mono sum or a dead channel is detectable
+const LEFT_TONE_HERTZ = 1000;
+const RIGHT_TONE_HERTZ = 1500;
+const CHANNEL_TONE_HERTZ = [LEFT_TONE_HERTZ, RIGHT_TONE_HERTZ];
 const TONE_PEAK_DBFS = -12;
 // A sine's RMS is its peak minus 3.01 dB
 const TONE_RMS_DBFS = TONE_PEAK_DBFS + 20 * Math.log10(Math.SQRT1_2);
 
-// A whole number of seconds of a 1 kHz tone contains a whole number of
-// cycles (44100 / 1000 = 44.1 samples per cycle, 10 cycles every 441 samples),
-// so the file loops without a click.
+// Both tones complete a whole number of cycles in any whole number of seconds,
+// so the buffer loops without a click.
 function generateTone(seconds) {
   const frameCount = Math.round(seconds * SAMPLE_RATE);
   const buffer = Buffer.alloc(frameCount * BYTES_PER_FRAME);
   const amplitude = FULL_SCALE * 10 ** (TONE_PEAK_DBFS / 20);
   for (let frame = 0; frame < frameCount; frame++) {
-    const sample = Math.round(amplitude * Math.sin(2 * Math.PI * TONE_FREQUENCY_HERTZ * frame / SAMPLE_RATE));
-    buffer.writeInt16LE(sample, frame * BYTES_PER_FRAME);
-    buffer.writeInt16LE(sample, frame * BYTES_PER_FRAME + 2);
+    CHANNEL_TONE_HERTZ.forEach((hertz, channel) => {
+      const sample = Math.round(amplitude * Math.sin(2 * Math.PI * hertz * frame / SAMPLE_RATE));
+      buffer.writeInt16LE(sample, frame * BYTES_PER_FRAME + channel * BYTES_PER_SAMPLE);
+    });
   }
   return buffer;
 }
 
-function toDecibels(meanSquare) {
-  if (meanSquare <= 0) return SILENCE_FLOOR_DBFS;
-  return Math.max(SILENCE_FLOOR_DBFS, 10 * Math.log10(meanSquare));
+function sampleAt(buffer, frame, channel) {
+  return buffer.readInt16LE(frame * BYTES_PER_FRAME + channel * BYTES_PER_SAMPLE);
 }
 
-// RMS level in dBFS of both channels over frames [startFrame, endFrame)
-function rmsDbfs(buffer, startFrame = 0, endFrame = buffer.length / BYTES_PER_FRAME) {
+function frameCountOf(buffer) {
+  return Math.floor(buffer.length / BYTES_PER_FRAME);
+}
+
+// RMS level in dBFS of one channel over frames [startFrame, endFrame)
+function rmsDbfs(buffer, channel, startFrame = 0, endFrame = frameCountOf(buffer)) {
   let sumOfSquares = 0;
   for (let frame = startFrame; frame < endFrame; frame++) {
-    const left = buffer.readInt16LE(frame * BYTES_PER_FRAME) / FULL_SCALE;
-    const right = buffer.readInt16LE(frame * BYTES_PER_FRAME + 2) / FULL_SCALE;
-    sumOfSquares += left * left + right * right;
+    const sample = sampleAt(buffer, frame, channel) / FULL_SCALE;
+    sumOfSquares += sample * sample;
   }
-  return toDecibels(sumOfSquares / (2 * (endFrame - startFrame)));
+  const meanSquare = sumOfSquares / (endFrame - startFrame);
+  return meanSquare <= 0 ? SILENCE_FLOOR_DBFS : Math.max(SILENCE_FLOOR_DBFS, 10 * Math.log10(meanSquare));
 }
 
-// RMS level of each consecutive window of `windowMilliseconds`
-function windowLevels(buffer, windowMilliseconds) {
-  const windowFrames = Math.round(SAMPLE_RATE * windowMilliseconds / 1000);
-  const totalFrames = Math.floor(buffer.length / BYTES_PER_FRAME);
-  const levels = [];
-  for (let start = 0; start + windowFrames <= totalFrames; start += windowFrames) {
-    levels.push(rmsDbfs(buffer, start, start + windowFrames));
+// Index of the first frame where either channel exceeds `threshold` (-30 dBFS by default), or -1
+function firstAudibleFrame(buffer, threshold = 1000) {
+  const total = frameCountOf(buffer);
+  for (let frame = 0; frame < total; frame++) {
+    if (Math.abs(sampleAt(buffer, frame, 0)) > threshold || Math.abs(sampleAt(buffer, frame, 1)) > threshold) return frame;
   }
-  return levels;
+  return -1;
 }
 
-// Power of the left channel at one frequency (Goertzel algorithm), relative to
-// the window's total power, so a pure tone at that frequency scores 1
-function goertzelShare(buffer, startFrame, endFrame, frequencyHertz) {
-  const coefficient = 2 * Math.cos(2 * Math.PI * frequencyHertz / SAMPLE_RATE);
-  let previous = 0;
-  let beforePrevious = 0;
-  let totalPower = 0;
+// Longest run of frames where both channels are within `threshold` of zero (-54 dBFS by
+// default), in milliseconds. A sine at -12 dBFS spends microseconds there per zero
+// crossing; a dropout spends its whole length.
+function longestSilentRunMilliseconds(buffer, startFrame, endFrame, threshold = 64) {
+  let longest = 0;
+  let current = 0;
   for (let frame = startFrame; frame < endFrame; frame++) {
-    const sample = buffer.readInt16LE(frame * BYTES_PER_FRAME) / FULL_SCALE;
-    const current = sample + coefficient * previous - beforePrevious;
-    beforePrevious = previous;
-    previous = current;
-    totalPower += sample * sample;
+    const quiet = Math.abs(sampleAt(buffer, frame, 0)) < threshold && Math.abs(sampleAt(buffer, frame, 1)) < threshold;
+    current = quiet ? current + 1 : 0;
+    if (current > longest) longest = current;
   }
+  return longest * 1000 / SAMPLE_RATE;
+}
+
+// Signal-to-noise ratio in dB of one channel over a window, against a sine at
+// `frequencyHertz`: the sine's power (least-squares fit of its amplitude and
+// phase) over everything else in the window. Anything off-tone counts as noise,
+// including the other channel's tone leaking in.
+function toneSnrDb(buffer, channel, startFrame, endFrame, frequencyHertz) {
   const frameCount = endFrame - startFrame;
-  const power = previous * previous + beforePrevious * beforePrevious - coefficient * previous * beforePrevious;
-  // A sine of amplitude A has total power A^2 * N / 2 and a Goertzel magnitude^2 of (A * N / 2)^2
-  return totalPower === 0 ? 0 : (power * 2 / frameCount) / totalPower;
+  let sine = 0;
+  let cosine = 0;
+  let sumOfSquares = 0;
+  for (let frame = startFrame; frame < endFrame; frame++) {
+    const sample = sampleAt(buffer, frame, channel) / FULL_SCALE;
+    const phase = 2 * Math.PI * frequencyHertz * frame / SAMPLE_RATE;
+    sine += sample * Math.sin(phase);
+    cosine += sample * Math.cos(phase);
+    sumOfSquares += sample * sample;
+  }
+  const tonePower = (2 / frameCount) * (sine * sine + cosine * cosine) / frameCount;
+  const noisePower = Math.max(sumOfSquares / frameCount - tonePower, 1e-12);
+  return 10 * Math.log10(Math.max(tonePower, 1e-12) / noisePower);
 }
 
-// Strongest frequency between lowHertz and highHertz, scanned in `stepHertz` steps
-function dominantFrequency(buffer, startFrame, endFrame, { lowHertz = 100, highHertz = 8000, stepHertz = 5 } = {}) {
-  let best = { frequencyHertz: 0, share: -1 };
+// Strongest frequency of one channel between lowHertz and highHertz, scanned in
+// `stepHertz` steps with the Goertzel algorithm
+function dominantFrequency(buffer, channel, startFrame, endFrame, { lowHertz = 100, highHertz = 4000, stepHertz = 5 } = {}) {
+  let best = { frequencyHertz: 0, power: -1 };
   for (let frequencyHertz = lowHertz; frequencyHertz <= highHertz; frequencyHertz += stepHertz) {
-    const share = goertzelShare(buffer, startFrame, endFrame, frequencyHertz);
-    if (share > best.share) best = { frequencyHertz, share };
+    const coefficient = 2 * Math.cos(2 * Math.PI * frequencyHertz / SAMPLE_RATE);
+    let previous = 0;
+    let beforePrevious = 0;
+    for (let frame = startFrame; frame < endFrame; frame++) {
+      const current = sampleAt(buffer, frame, channel) / FULL_SCALE + coefficient * previous - beforePrevious;
+      beforePrevious = previous;
+      previous = current;
+    }
+    const power = previous * previous + beforePrevious * beforePrevious - coefficient * previous * beforePrevious;
+    if (power > best.power) best = { frequencyHertz, power };
   }
-  return best;
-}
-
-// Longest run of consecutive windows quieter than `thresholdDbfs`, in milliseconds
-function longestGapMilliseconds(levels, windowMilliseconds, thresholdDbfs) {
-  let longestRun = 0;
-  let currentRun = 0;
-  for (const level of levels) {
-    currentRun = level < thresholdDbfs ? currentRun + 1 : 0;
-    longestRun = Math.max(longestRun, currentRun);
-  }
-  return longestRun * windowMilliseconds;
+  return best.frequencyHertz;
 }
 
 module.exports = {
   SAMPLE_RATE,
   BYTES_PER_FRAME,
-  TONE_FREQUENCY_HERTZ,
-  TONE_PEAK_DBFS,
+  CHANNEL_TONE_HERTZ,
   TONE_RMS_DBFS,
   generateTone,
+  frameCountOf,
   rmsDbfs,
-  windowLevels,
+  firstAudibleFrame,
+  longestSilentRunMilliseconds,
+  toneSnrDb,
   dominantFrequency,
-  longestGapMilliseconds,
 };
