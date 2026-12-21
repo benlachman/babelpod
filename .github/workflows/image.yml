@@ -40,7 +40,8 @@ jobs:
       - name: The check fails on the unhardened home Pi unit (negative self-test)
         shell: bash
         run: |
-          set -uo pipefail
+          # GitHub's bash runs with -e and pipefail; this step inspects the exit status itself
+          set +e +o pipefail
           # Same script, same pipe into tee, against the unhardened unit: must fail
           image/check-unit-security.sh babelpod.service 4.0 2>&1 | tee /tmp/home-unit-score.txt
           if [ "${PIPESTATUS[0]}" -eq 0 ]; then
