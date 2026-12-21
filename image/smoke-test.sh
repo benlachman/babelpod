@@ -19,6 +19,7 @@ root_used_limit_mib=526
 removed_tool_allowlist='
 /usr/sbin/alsa-info diagnostics script; runs lspci and lsusb only if they are installed
 /usr/lib/modules/*/dtb/overlays/README documentation of overlay parameters, not a call
+/usr/lib/ssl/misc/tsget.pl the OpenSSL sample timestamp client (needs Getopt::Std); nothing on the unit runs it
 '
 
 # Everything cleanup() reads is set here, before the trap, so an early failure
@@ -162,14 +163,17 @@ search_paths=("$mount_point"/var/lib/dpkg/info "$mount_point"/usr/bin "$mount_po
 maintainer_scripts=$(find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$')
 perl_scripts=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
 tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev -type f; } | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
-# A perl script is fine if it compiles (perl -c, which loads its modules) with perl-base alone
-perl_failures=$(for script in $perl_scripts; do
-  chroot "$mount_point" /usr/bin/perl -c "${script#"$mount_point"}" >/dev/null 2>&1 || echo "$script"; done)
-for script in $perl_failures; do
-  echo "perl -c ${script#"$mount_point"}:"; chroot "$mount_point" /usr/bin/perl -c "${script#"$mount_point"}" 2>&1 | head -n 3 | sed 's/^/  /'
-done
-echo "Perl scripts ($(echo "$perl_scripts" | grep -c .), each compiled with perl-base):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
-echo "Of those, failing to compile:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
+# A perl script is fine if every module it uses or requires loads with perl-base alone.
+# (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
+perl_modules=$(for script in $perl_scripts; do
+  grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '{ print $2 }'; done | sort -u)
+missing_modules=$(for module in $perl_modules; do
+  chroot "$mount_point" /usr/bin/perl -e "require $module" >/dev/null 2>&1 || echo "$module"; done)
+perl_failures=$(for module in $missing_modules; do
+  grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module\b" $perl_scripts; done | sort -u)
+echo "Perl modules not in perl-base: ${missing_modules:-none}" | paste -sd' '
+echo "Perl scripts ($(echo "$perl_scripts" | grep -c .)):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
+echo "Of those, using a module perl-base lacks:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
 echo "Files naming a removed tool:"; echo "${tool_mentions:-none}" | sed "s|^$mount_point|  |"
 unexplained=$(printf '%s\n' $perl_failures $tool_mentions | sed "s|^$mount_point||" | sort -u | while read -r path; do
   allowed=no
