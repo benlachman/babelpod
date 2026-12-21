@@ -1,5 +1,7 @@
 # AirSpin firmware image
 
+> **Status: never booted, not for end users.** CI only builds the image and checks it by loop-mounting the root filesystem (files, units, users, kernel command line). Nobody has booted it on a Pi Zero 2 W or under QEMU yet, so it may not start, join Wi-Fi or play audio. Don't flash it for anything but development.
+
 Builds a flashable Raspberry Pi Zero 2 W image that runs BabelPod. The design is in `docs/firmware-image.md` (on the `docs/claude_local_firmware-image` branch). This is the first slice: a bootable system with BabelPod installed. A/B updates, provisioning and the rest come later.
 
 ## Builder
@@ -33,9 +35,10 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - NetworkManager (with wpa_supplicant), avahi, ALSA utilities, systemd-timesyncd.
 - Node 24 from the official tarball in `/usr/local`, pinned in `layer/airspin.yaml` and checked against its SHA-256. npm is removed after the build.
 - BabelPod in `/opt/babelpod`, installed with `npm ci --omit=dev` at build time. `babelpod.service` runs it as the `babelpod` user, enabled, with `BABELPOD_DATA_DIR=/data`.
-- Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX` and does nothing once the hostname already has that form. XXXX is the app's own derivation (`lib/unitIdentity.js`: unit id = first 16 hex of `sha256(lowercase Pi serial)`, XXXX = its last 4): the script runs `node /opt/babelpod/lib/unitIdentity.js --hostname-suffix` and only falls back to the same derivation in shell if that CLI is missing or prints something else. The serial must be 16 hex digits and not all zeros. **Depends on PR 43** for the CLI; the smoke test checks the shell derivation against an independent reference and, once PR 43 is in, against `deriveUnitId`. `/etc/hostname` will need to live on `/data` when the root goes read-only.
+- Hostname `airspin` in the image. On first boot `airspin-hostname.service` (before NetworkManager and avahi) renames the unit to `airspin-XXXX` and does nothing once the hostname already has that form. XXXX is the app's own derivation (`lib/unitIdentity.js`: unit id = first 16 hex of `sha256(lowercase Pi serial)`, XXXX = its last 4): the script uses the CLI from PR 43 (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`) when present, and the shell fallback otherwise (the same derivation: sha256 of the lowercase serial, hex characters 13–16). The CLI is not in PR 43 yet, so today every unit uses the fallback. The serial must be 16 hex digits and not all zeros. The smoke test checks the shell derivation against an independent reference and, once `lib/unitIdentity.js` is present, against `deriveUnitId`. `/etc/hostname` will need to live on `/data` when the root goes read-only.
 - `airspin-seed-config` (run as the `babelpod` user before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
-- No SSH server. The default `pi` account has no password.
+- No SSH server. The `pi` account that rpi-image-gen always creates is locked (no password, no sudo, shell `/usr/sbin/nologin`). No console autologin is configured, the serial console is removed from the kernel command line, and `serial-getty@` is masked. The smoke test asserts each.
+- Wi-Fi regulatory country `US` (`ieee80211.regdom` in `config/airspin.yaml`, written by rpi-image-gen to `/etc/modprobe.d/cfg80211_regdomain.conf`, and `cfg80211.ieee80211_regdom=US` on the kernel command line). Without a country the kernel uses the restrictive world domain, which would break the setup network. The image saves no rfkill state, so Wi-Fi is not blocked. Units sold elsewhere will need a country decision.
 - `make` stays installed (something in the base depends on it); gcc and g++ are gone.
 - Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
 

@@ -2,7 +2,7 @@
 # First-boot step: name the unit airspin-XXXX. XXXX is the app's own derivation,
 # lib/unitIdentity.js: unit id = first 16 hex of sha256(lowercase Pi serial),
 # suffix = its last 4 characters. Prefers the app's CLI
-# (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`, added by PR 43);
+# (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`, from PR 43 when present);
 # falls back to the same derivation in shell only if the CLI is missing or its
 # output isn't 4 lowercase hex digits. Idempotent: does nothing once the
 # hostname is already airspin-XXXX.
@@ -56,4 +56,8 @@ name="airspin-$suffix"
 
 echo "$name" > /etc/hostname
 hostname "$name"
-sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1   $name/" /etc/hosts
+if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+  sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1   $name/" /etc/hosts
+else
+  echo "127.0.1.1   $name" >> /etc/hosts
+fi
