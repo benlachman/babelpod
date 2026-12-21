@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-Audit of every production dependency (`npm ls --omit=dev --all`, 124 packages, installed with Node on macOS) plus BabelPod's own license. Generated 2026-12-21 from `npm install` at `v2.4.9-babelpod.5` of `airtunes2`. Development dependencies (Jest, jsdom, etc.) are not shipped and are not listed. Operating-system packages on the Raspberry Pi image (ALSA, BlueZ, Node.js itself, and so on) are outside the scope of this file.
+Audit of every production dependency (`npm ls --omit=dev --all`, 119 packages, installed with Node on macOS) plus BabelPod's own license. **This table reflects the dependency tree after PR 46 is applied (Bluetooth input removed)**; it was regenerated from `npm ls --omit=dev --all` on that branch. Generated 2026-12-21 from `npm install` at `v2.4.9-babelpod.5` of `airtunes2`. Development dependencies (Jest, jsdom, etc.) are not shipped and are not listed. Operating-system packages on the Raspberry Pi image (ALSA, BlueZ, Node.js itself, and so on) are outside the scope of this file.
 
 ## Summary: compatibility with distributing the combined work under AGPL-3.0
 
@@ -8,7 +8,7 @@ Audit of every production dependency (`npm ls --omit=dev --all`, 124 packages, i
 
 ### Ambiguous or needing attention
 
-1. **`bluetoothctl` 1.1.0 (MIT declared, no license text).** Installed from `git+ssh://git@github.com/DerDaku/node-bluetoothctl.git` (commit `44d4acce`), a fork of `Tipoca/node-bluetoothctl`. `package.json` says `"license": "MIT"` (author Serkan Polat), but neither the package nor the GitHub fork has a LICENSE file, GitHub detects no license, and the README says nothing. MIT is permissive and compatible, but there is no copyright notice or permission text to reproduce. Recommend asking the maintainers to add a LICENSE file, or replacing the module with a small in-repo wrapper around `bluetoothctl`. It also pulls in `node-pty` (MIT, Microsoft), which compiles a native addon.
+1. `bluetoothctl` (and its dependency `node-pty`) was removed with Bluetooth input in PR 46; its missing-license question was removed rather than resolved.
 2. **BabelPod's own license.** `LICENSE.md` is MIT, copyright 2018 Andrew Faden (the upstream fork). `package.json` has no `license` field. MIT code can be included in an AGPL-3.0 combined work, but the MIT notice must be kept, and the combined firmware should state clearly that it is distributed under AGPL-3.0 (for example a short note in `LICENSE.md` or README, and `"license"` in `package.json`). This is a decision for the maintainers; this PR does not change it.
 3. **`airtunes2` license string.** `package.json` uses the non-SPDX value `AGPLv3` and the repository LICENSE is the full AGPL-3.0 text (GitHub detects AGPL-3.0). It does not say "or later". Treat it as AGPL-3.0-only unless the author says otherwise.
 4. **`airtunes2` native sources carry mixed headers** (details below). Files with Apple's sample-code license are in the package but are **not compiled** on any platform.
@@ -59,11 +59,9 @@ Sorted by license, then name. "Source" is the repository URL from package metada
 | @types/node | 26.6.12 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | @types/ws | 8.18.2 | MIT | https://github.com/DefinitelyTyped/DefinitelyTyped |
 | accepts | 1.3.9 | MIT | https://github.com/jshttp/accepts |
-| ansi-regex | 2.1.1 | MIT | https://github.com/chalk/ansi-regex |
 | array-flatten | 1.1.1 | MIT | https://github.com/blakeembrey/array-flatten |
 | async | 3.2.6 | MIT | https://github.com/caolan/async |
 | axlsign | 1.0.0 | MIT | https://www.npmjs.com/package/axlsign |
-| bluetoothctl | 1.1.0 | MIT (declared only) | http://bitbucket.com/serkanp/bluetoothctl |
 | bn.js | 4.12.5 | MIT | https://github.com/indutny/bn.js |
 | body-parser | 1.20.9 | MIT | https://github.com/expressjs/body-parser |
 | bplist-creator | 0.1.0 | MIT | https://github.com/nearinfinity/node-bplist-creator |
@@ -124,8 +122,6 @@ Sorted by license, then name. "Source" is the repository URL from package metada
 | ms | 2.0.0 | MIT | https://github.com/zeit/ms |
 | ms | 2.1.3 | MIT | https://github.com/vercel/ms |
 | negotiator | 0.6.5 | MIT | https://github.com/jshttp/negotiator |
-| node-addon-api | 7.1.1 | MIT | https://github.com/nodejs/node-addon-api |
-| node-pty | 1.1.0 | MIT | https://github.com/microsoft/node-pty |
 | object-assign | 4.1.1 | MIT | https://github.com/sindresorhus/object-assign |
 | object-inspect | 1.14.0 | MIT | https://github.com/inspect-js/object-inspect |
 | on-finished | 2.4.2 | MIT | https://github.com/jshttp/on-finished |
@@ -148,7 +144,6 @@ Sorted by license, then name. "Source" is the repository URL from package metada
 | socket.io-adapter | 2.5.9 | MIT | https://github.com/socketio/socket.io |
 | socket.io-parser | 4.2.8 | MIT | https://github.com/socketio/socket.io |
 | statuses | 2.0.2 | MIT | https://github.com/jshttp/statuses |
-| strip-ansi | 3.0.1 | MIT | https://github.com/chalk/strip-ansi |
 | toidentifier | 1.0.1 | MIT | https://github.com/component/toidentifier |
 | type-is | 1.6.18 | MIT | https://github.com/jshttp/type-is |
 | undici-types | 8.9.0 | MIT | https://github.com/nodejs/undici |
@@ -167,7 +162,7 @@ Counts: MIT 106, Apache-2.0 10, ISC 4, BSD-3-Clause 1, Unlicense 2, AGPL-3.0 1.
 ```
 npm install
 npx license-checker-rseidelsohn --production --json
-npm ls --omit=dev --all --json   # cross-checked: same 124 packages
+npm ls --omit=dev --all --json   # cross-checked: same 119 packages
 ```
 
-Git and tarball dependencies (`airtunes2`, `bluetoothctl`) were checked by reading their `package.json` and LICENSE files directly. `mdns-js`, `dns-js`, `axlsign` and `curve25519-js` resolve from the npm registry in this tree and were checked the same way (Apache-2.0, MIT, MIT, MIT). Note that `npm install` on Linux may resolve optional or platform-specific packages differently.
+Git and tarball dependencies (`airtunes2`) were checked by reading their `package.json` and LICENSE files directly. `mdns-js`, `dns-js`, `axlsign` and `curve25519-js` resolve from the npm registry in this tree and were checked the same way (Apache-2.0, MIT, MIT, MIT). Note that `npm install` on Linux may resolve optional or platform-specific packages differently.
