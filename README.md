@@ -193,12 +193,24 @@ npm test
 
 ### Streaming test (CI, no hardware)
 
-`.github/workflows/streaming.yml` runs the real server against a real receiver, [shairport-sync](https://github.com/mikebrady/shairport-sync) 5.8.2 in a container with host networking (images pinned by digest), once per AirPlay generation. `tests/streaming/run.js` puts a stand-in `arecord` first on `PATH` that loops a 1 kHz tone at -12 dBFS peak (-15 dBFS RMS), so `index.js` has no test-only code path. It selects the receiver over Socket.IO at volume 100 and captures the PCM the receiver decodes from shairport-sync's `pipe` backend. The sender identifiers the receiver logged (`User-Agent`, `DACP-ID`, `Active-Remote`, `X-Apple-Client-Name`, and for AirPlay 2 the `SETUP` `deviceID` and `sessionUUID`) are printed in the job output and uploaded as `sender-identifiers.txt`.
+`.github/workflows/streaming.yml` runs the real server against a real receiver, [shairport-sync](https://github.com/mikebrady/shairport-sync) 5.8.2 in a container with host networking (images pinned by digest), once per AirPlay generation. `tests/streaming/run.js` puts a stand-in `arecord` first on `PATH` that loops a stereo test tone, 1 kHz on the left and 1.5 kHz on the right, each at -12 dBFS peak (-15.01 dBFS RMS), so `index.js` has no test-only code path. It selects the receiver over Socket.IO at volume 100 and captures the PCM the receiver decodes from shairport-sync's `pipe` backend. The sender identifiers the receiver logged (`User-Agent`, `DACP-ID`, `Active-Remote`, `X-Apple-Client-Name`, and for AirPlay 2 the `SETUP` `deviceID` and `sessionUUID`) are printed in the job output and uploaded (7 days) as `sender-identifiers.txt`.
 
-- **AirPlay 1 (classic build, RAOP):** streams 60 s and asserts the level is within 3 dB of -15 dBFS RMS, the dominant frequency is 1 kHz, and no silent gap exceeds 100 ms. The classic build only advertises `_raop._tcp`, which BabelPod does not browse, so the test publishes the `_airplay._tcp` record (without AirPlay 2 features) that a RAOP-only speaker would. Everything after discovery is the production RAOP path against a real RAOP receiver.
-- **AirPlay 2 (AirPlay 2 build with `nqptp`):** verifies mDNS discovery, that BabelPod picks its AirPlay 2 path from the `features` bit 48, HAP transient pairing, and that the encrypted `SETUP` reaches the receiver. **It does not verify audio.** shairport-sync answers BabelPod's `SETUP` with `400` ("Shairport Sync can not handle NTP streams"): it only accepts PTP timing, and node_airtunes2 sends `timingProtocol: NTP`, which HomePods accept. The job passes on the handshake and starts checking audio on its own the day audio arrives (`STREAMING_REQUIRE_AUDIO=0` only tolerates the absence).
+- **AirPlay 1 (classic build, RAOP):** streams 60 s and asserts, for each channel on its own, so a swap, a mono sum or a dead channel fails:
 
-Run locally with a receiver container and the variables listed at the top of `tests/streaming/run.js`.
+  | Check | Threshold | Observed |
+  |---|---|---|
+  | RMS level vs -15.01 dBFS | within 1 dB | -15.01 dB on both channels |
+  | Dominant frequency | within 15 Hz of 1000 / 1500 Hz | exact |
+  | Tone purity: tone power over everything else, worst 1 s window after a 2 s settling period | at least 60 dB | 86 dB (16-bit quantization limit) |
+  | Longest run of both channels near zero (below -54 dBFS) | at most 20 ms | 0.02 ms |
+  | Audio from first sound to the end of the stream | at least 55 of 60 s | 58.9 s |
+
+  The classic build only advertises `_raop._tcp`, which BabelPod does not browse, so the test publishes the `_airplay._tcp` record (without AirPlay 2 features) that a RAOP-only speaker would. Everything after discovery is the production RAOP path against a real RAOP receiver.
+- **AirPlay 2 (AirPlay 2 build with `nqptp`):** asserts mDNS discovery, that BabelPod takes its AirPlay 2 path from the `features` bit 48, that HAP transient pairing completed (both pair-setup requests reached the receiver), that the encrypted `SETUP` was read after pairing, and that the receiver then refused it with exactly one `400`, after "Shairport Sync can not handle NTP streams". Any other failure point fails the job. **It does not verify audio.** node_airtunes2 sends `timingProtocol: NTP`, which HomePods accept, and shairport-sync only supports PTP for AirPlay 2. If audio ever does arrive the job fails with "AirPlay 2 audio now accepted: switch this job to full analysis".
+
+Two BabelPod bugs found by this test are worked around in `tests/streaming/run.js` (each with a `TODO` carrying its issue number) and have skipped tests in `tests/streamingKnownIssues.test.js`, to enable when fixed: [#58](https://github.com/benlachman/babelpod/issues/58) (a `setVolume` sent while an AirPlay session is still connecting is lost) and [#59](https://github.com/benlachman/babelpod/issues/59) (a session started on a link-local address is never retried on the IPv4 address).
+
+To run locally, start a receiver container as in the workflow (pipe backend writing to a FIFO), then run `node tests/streaming/run.js` with the variables listed at its top, adding `STREAMING_STOP_CONTAINER=1` to remove the container afterwards.
 
 What the AirPlay 2 shairport-sync instance can and cannot stand in for versus a HomePod:
 

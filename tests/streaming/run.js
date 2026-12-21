@@ -48,7 +48,7 @@ const serverPort = 3998;
 
 // Pass/fail thresholds (observed values are in the README)
 const LEVEL_TOLERANCE_DB = 1;
-const MINIMUM_TONE_SNR_DB = 40;
+const MINIMUM_TONE_SNR_DB = 60;
 const FREQUENCY_TOLERANCE_HERTZ = 15;
 const MAXIMUM_SILENT_RUN_MILLISECONDS = 20;
 const MINIMUM_ACTIVE_SECONDS = 55;
