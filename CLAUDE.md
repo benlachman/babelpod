@@ -147,7 +147,7 @@ The SwiftUI client lives in a separate repo (`nicemohawk/airspin`). It consumes 
 - **100% API test coverage is required.** Every Socket.IO event (both directions) must have corresponding test cases.
 - Run `npm test` to verify before committing.
 - Tests that need a server start it through `tests/helpers/server.js` (`startServer`): it picks a free port, so runs in separate clones can run at the same time, and it sets `BABELPOD_DISABLE_MDNS_ADVERTISE=1` and `LOG_LEVEL=info` for the child. A test that needs the advertisement passes `BABELPOD_DISABLE_MDNS_ADVERTISE: undefined`.
-- Most Socket.IO setters are owner-only: a test that sends one calls `becomeOwner(client)` first and does not rely on connecting first.
+- Most Socket.IO setters are owner-only: a test that sends one takes ownership first (`becomeOwner(client)` in `tests/api.test.js`, or emit `takeover` and wait for `session`) and does not rely on connecting first.
 
 ## Known Issues
 
