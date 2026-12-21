@@ -20,6 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
+const { createDebouncedSave } = require('./lib/debouncedSave');
 const { InputGainTransform, normalizeInputGainDb, DEFAULT_INPUT_GAIN_DB } = require('./lib/inputGain');
 const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
@@ -621,8 +622,13 @@ const inputGainStage = new InputGainTransform({
 });
 // A hand-edited config may hold anything; fall back to unity gain
 config.inputGainDb = Number.isFinite(config.inputGainDb) ? normalizeInputGainDb(config.inputGainDb) : DEFAULT_INPUT_GAIN_DB;
-inputGainStage.setGainDb(config.inputGainDb);
+inputGainStage.setGainDb(config.inputGainDb, { immediate: true });
 inputGainStage.pipe(duplicator);
+
+// A slider drag sends many setInputGain events: apply and broadcast each one,
+// but write the config file only once the value has settled.
+const inputGainSave = createDebouncedSave((inputGainDb) => saveConfig({ inputGainDb }), 500);
+
 duplicator.pipe(fallbackSink);
 duplicator.pipe(airtunes, { end: false }).on('error', e => {
   console.error("AirTunes piping error:", e);
@@ -1427,7 +1433,8 @@ io.on('connection', socket => {
     if (socket.id !== sessionOwner) return;
     const inputGainDb = normalizeInputGainDb(db);
     inputGainStage.setGainDb(inputGainDb);
-    saveConfig({ inputGainDb });
+    config.inputGainDb = inputGainDb; // state reflects it before the file is written
+    inputGainSave.schedule(inputGainDb);
     io.emit('inputGain', { db: inputGainDb });
   });
 
@@ -1562,6 +1569,7 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown
 function shutdownGracefully() {
   console.log("\nShutting down gracefully...");
+  inputGainSave.flush();
   cleanupCurrentInput();
   activeLocalOutputs.forEach(o => {
     try {
