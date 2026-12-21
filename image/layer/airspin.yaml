@@ -74,3 +74,9 @@ mmdebstrap:
         ln -sf /dev/null "$1/etc/systemd/system/$unit"
       done
     - echo "${IGconf_airspin_version}" > $1/etc/airspin-version
+    # The default account stays so rpi-image-gen's layers are happy, but nobody can
+    # log in as it: password locked (no sudo), no shell, no SSH. No console
+    # autologin is configured, and the serial login prompt is masked.
+    - chroot "$1" passwd --lock "${IGconf_device_user1}"
+    - chroot "$1" usermod --shell /usr/sbin/nologin "${IGconf_device_user1}"
+    - ln -sf /dev/null "$1/etc/systemd/system/serial-getty@.service"
