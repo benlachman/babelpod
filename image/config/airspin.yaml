@@ -1,0 +1,16 @@
+# AirSpin firmware image: BabelPod on a Raspberry Pi Zero 2 W.
+# Build with image/build.sh (see image/README.md).
+
+device:
+  layer: rpizero2w
+  hostname: airspin
+
+image:
+  layer: image-rpios
+  boot_part_size: 256M
+  root_part_size: 1G
+  name: airspin
+
+layer:
+  base: airspin-base
+

@@ -1,0 +1,59 @@
+#!/bin/sh
+# First-boot step: name the unit airspin-XXXX. XXXX is the app's own derivation,
+# lib/unitIdentity.js: unit id = first 16 hex of sha256(lowercase Pi serial),
+# suffix = its last 4 characters. Prefers the app's CLI
+# (`node /opt/babelpod/lib/unitIdentity.js --hostname-suffix`, added by PR 43);
+# falls back to the same derivation in shell only if the CLI is missing or its
+# output isn't 4 lowercase hex digits. Idempotent: does nothing once the
+# hostname is already airspin-XXXX.
+#
+# Usage: airspin-set-hostname
+#        airspin-set-hostname --shell-suffix-for <serial>   print the shell suffix (used by the smoke test)
+set -eu
+
+# Shell derivation: sha256 of the lowercase serial, characters 13-16 of the hex
+shell_suffix() {
+  printf '%s' "$1" | tr 'A-F' 'a-f' | sha256sum | cut -c13-16
+}
+
+valid_serial() {
+  case $1 in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 16 ] || return 1
+  case $1 in
+    *[1-9a-fA-F]*) return 0 ;;
+  esac
+  return 1  # all zeros
+}
+
+if [ "${1:-}" = --shell-suffix-for ]; then
+  valid_serial "${2:?serial required}" || { echo "invalid serial" >&2; exit 1; }
+  shell_suffix "$2"
+  exit 0
+fi
+
+current=$(cat /etc/hostname)
+case $current in
+  airspin-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) exit 0 ;;
+esac
+
+serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
+if ! valid_serial "$serial"; then
+  echo "airspin-set-hostname: no valid serial in /proc/cpuinfo, keeping $current" >&2
+  exit 0
+fi
+
+suffix=
+if [ -f /opt/babelpod/lib/unitIdentity.js ]; then
+  suffix=$(/usr/local/bin/node /opt/babelpod/lib/unitIdentity.js --hostname-suffix 2>/dev/null || true)
+fi
+case $suffix in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+  *) suffix=$(shell_suffix "$serial") ;;
+esac
+name="airspin-$suffix"
+
+echo "$name" > /etc/hostname
+hostname "$name"
+sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1   $name/" /etc/hosts
