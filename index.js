@@ -20,7 +20,7 @@ const AirTunes = require('airtunes2');
 const { hostname } = require('os');
 const path = require('path');
 const { DiscoveryWatchdog } = require('./lib/discoveryWatchdog');
-const { parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('./lib/devices');
 const { SilenceAutoOff } = require('./lib/turntable');
 const { MatterPlugController } = require('./lib/plugController');
 const { retryWithBackoff } = require('./lib/retry');
@@ -854,9 +854,11 @@ if (!process.env.DISABLE_PCM) {
   unifiedOutputs = buildUnifiedOutputs(availablePcmOutputs, availableAirplayOutputs);
   // Auto-select input on startup: prefer config default, then first available
   if (currentInput === "void" && availablePcmInputs.length > 0) {
-    const configuredInput = config.defaultInputId && availablePcmInputs.some(d => d.id === config.defaultInputId)
-      ? config.defaultInputId
-      : availablePcmInputs[0].id;
+    const { inputId: configuredInput, configuredInputUnavailable } =
+      resolveDefaultInputId(config.defaultInputId, availablePcmInputs);
+    if (configuredInputUnavailable) {
+      console.warn(`Default input ${config.defaultInputId} is not available (Bluetooth input has been removed); using ${configuredInput}`);
+    }
     console.log("Auto-selecting input:", configuredInput);
     cleanupCurrentInput();
     currentInput = configuredInput;

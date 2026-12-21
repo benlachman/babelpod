@@ -3,9 +3,30 @@
  * These tests don't require hardware and test pure logic functions
  */
 
-const { parsePcmDevices, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
+const { resolveDefaultInputId, parsePcmDevices, parseAirplayService, airplayTxtRecords, airplaySupportsTransientPairing, buildUnifiedOutputs, outputNameForDevice, clampVolume, outputSupportsVolume, averageVolume, applyGroupVolume, sanitizeDefaultOutputVolumes } = require('../lib/devices');
 
 describe('BabelPod Utility Functions', () => {
+  describe('resolveDefaultInputId', () => {
+    const inputs = [{ id: 'hw:1,0' }, { id: 'hw:2,0' }];
+
+    test('uses the configured input when available', () => {
+      expect(resolveDefaultInputId('hw:2,0', inputs)).toEqual({ inputId: 'hw:2,0', configuredInputUnavailable: false });
+    });
+
+    test('falls back to the first input for a stale Bluetooth id', () => {
+      expect(resolveDefaultInputId('bluealsa:DEV=AA:BB:CC:DD:EE:FF,PROFILE=a2dp', inputs))
+        .toEqual({ inputId: 'hw:1,0', configuredInputUnavailable: true });
+    });
+
+    test('uses the first input when nothing is configured', () => {
+      expect(resolveDefaultInputId(null, inputs)).toEqual({ inputId: 'hw:1,0', configuredInputUnavailable: false });
+    });
+
+    test('returns no input when none are available', () => {
+      expect(resolveDefaultInputId('bluealsa:x', [])).toEqual({ inputId: null, configuredInputUnavailable: false });
+    });
+  });
+
   describe('parsePcmDevices', () => {
     const procAsoundPcm = [
       '00-00: bcm2835 HDMI 1 : bcm2835 HDMI 1 : playback 8',
