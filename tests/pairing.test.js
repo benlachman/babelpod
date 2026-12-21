@@ -220,12 +220,12 @@ describe('authMode required: the pairing window', () => {
 });
 
 describe('rate limit', () => {
-  test('the sixth request in a minute gets 429 with Retry-After, in off mode', async () => {
+  test('the sixth pairing in a minute gets 429 with Retry-After, in off mode', async () => {
     const server = await startServer(makeDataDirectory());
     try {
       const statuses = [];
-      for (let request = 0; request < 5; request += 1) statuses.push((await pair(server.port, { label: 42 })).statusCode);
-      expect(statuses).toEqual([400, 400, 400, 400, 400]);
+      for (let request = 0; request < 5; request += 1) statuses.push((await pair(server.port)).statusCode);
+      expect(statuses).toEqual([200, 200, 200, 200, 200]);
       const limited = await pair(server.port);
       expect(limited.statusCode).toBe(429);
       expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
@@ -236,12 +236,41 @@ describe('rate limit', () => {
     }
   });
 
-  test('applies in required mode too, even with the window open', async () => {
+  test('invalid requests do not count against it', async () => {
+    const server = await startServer(makeDataDirectory());
+    try {
+      for (let request = 0; request < 10; request += 1) expect((await pair(server.port, { label: 42 })).statusCode).toBe(400);
+      expect((await pair(server.port)).statusCode).toBe(200);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('in required mode, polling while the window is closed is never limited, and pairing still works after SIGUSR2', async () => {
     const server = await startServer(makeDataDirectory({ authMode: 'required' }));
     try {
-      for (let request = 0; request < 5; request += 1) expect((await pair(server.port)).statusCode).toBe(403);
+      const statuses = [];
+      for (let request = 0; request < 20; request += 1) statuses.push((await pair(server.port)).statusCode);
+      expect(statuses).toEqual(Array(20).fill(403));
       await server.openPairingWindow();
-      expect((await pair(server.port)).statusCode).toBe(429);
+      expect((await pair(server.port)).statusCode).toBe(200);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('inside an open window, attempts are still limited', async () => {
+    // At the client cap each attempt gets 409 and leaves the window open.
+    const dataDirectory = makeDataDirectory({ authMode: 'required' });
+    const store = createClientTokenStore({ directory: dataDirectory, logger: silentLogger });
+    for (let client = 0; client < MAXIMUM_CLIENTS; client += 1) store.createClient(`Client ${client}`);
+    const server = await startServer(dataDirectory);
+    try {
+      await server.openPairingWindow();
+      for (let request = 0; request < 5; request += 1) expect((await pair(server.port)).statusCode).toBe(409);
+      const limited = await pair(server.port);
+      expect(limited.statusCode).toBe(429);
+      expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
     } finally {
       await server.stop();
     }
