@@ -1,0 +1,110 @@
+# AirSpin Firmware Image, Provisioning and Updates
+
+Status: **design, not implemented** (implementation is milestone F2).
+
+AirSpin is BabelPod on a Raspberry Pi Zero 2 W (512 MB RAM, one 2.4 GHz Wi-Fi radio) with an analog ADC, set up and controlled by the AirSpin iOS app. This doc covers the image, first-boot Wi-Fi setup, factory reset, updates and diagnostics.
+
+## Where we start (measured on PattyPi, Dec 21 2026)
+
+PattyPi is a hand-built Debian 13 (trixie) Raspberry Pi OS install, kernel 6.12, Node 20.19.5.
+
+| | Measured |
+|---|---|
+| Boot to `Startup finished` | 51 s (6.4 s kernel + 44.5 s userspace) |
+| BabelPod service ready | about 47 s after power-on, 16 s of it inside the service, mostly waiting for an IPv4 address |
+| Slow units at boot | `cloud-init-main` 8.7 s, `apt-daily` 7.9 s, `NetworkManager` 6.5 s, `apt-daily-upgrade` 3.9 s, `cloud-final` 3.4 s, `e2scrub_reap` 3 s, `man-db` 2.7 s, `ModemManager` 2.2 s |
+| RAM visible to Linux | 416 MB. `config.txt` has `dtoverlay=vc4-kms-v3d,cma-128`, reserving 128 MB of contiguous memory for a display the box doesn't have |
+| BabelPod memory | 140 MB peak in the first hour, about 100 MB steady over 24 days, about 137 MB with 8 receivers streaming |
+| Free memory | 175–193 MB over 24 days, plus zram swap |
+| Disk | One 6.8 GB ext4 root, 88% used, plus a 512 MB FAT boot partition |
+
+Time from power-on to first audio and end-to-end latency aren't measured yet (F1 item 8).
+
+**Node 20 reached end of life in April 2026.** The image should ship a supported LTS (Node 22 or 24). The airtunes2 release tarball carries its native addon prebuilt for Node 20 only, so the fork's `pack-release` needs to target the new version too.
+
+## Budgets
+
+| | Target | Notes |
+|---|---|---|
+| Power-on to audio, known Wi-Fi | ≤ 25 s | Drop cloud-init, ModemManager, apt timers, man-db and e2scrub. A read-only root needs no fsck or journal flush. |
+| Power-on to setup network visible, first boot | ≤ 30 s | |
+| OS and services, excluding BabelPod | ≤ 110 MB | |
+| BabelPod, 8 receivers, peak | ≤ 160 MB | |
+| Free memory at peak | ≥ 100 MB | Remove `vc4-kms-v3d` (no display), so its 128 MB pool goes back to Linux |
+| Root image | ≤ 600 MB | Compressed update bundle ≤ 250 MB |
+
+## Image build
+
+- **Builder:** `pi-gen` (Raspberry Pi's Debian-based image builder) works and is well known. Raspberry Pi's newer `rpi-image-gen` is declarative and aimed at products like this; evaluate it first and fall back to pi-gen.
+- **Runs in GitHub Actions** on an arm64 runner (no emulation), on tags. Output: a flashable `.img.xz` for manufacturing and a signed update bundle (see [Updates](#updates)), both attached to the GitHub release with their source, as the AGPL requires.
+- **Contents:** Raspberry Pi OS Lite (trixie, arm64), NetworkManager, avahi, BlueZ, ALSA utilities, Node LTS, BabelPod and its production dependencies installed at build time (`npm install --omit=dev`, prebuilt addon), and the systemd unit. No compilers, no man pages, no cloud-init.
+- **Image settings:** stock hostname `airspin`, so BabelPod falls back to the `AirSpin-XXXX` display name. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
+
+## Disk layout
+
+| Partition | Size | Contents |
+|---|---|---|
+| `boot` (FAT) | 256 MB | Firmware, kernels, `config.txt`, `autoboot.txt` |
+| `rootA` (read-only, squashfs or ext4) | 1 GB | The system |
+| `rootB` | 1 GB | The other system, for A/B updates |
+| `data` (ext4, `/data`) | rest of the card | `BABELPOD_DATA_DIR`: config, `.matter-storage`, paired clients, NetworkManager connections, a size-capped journal |
+
+- Root is mounted read-only, with tmpfs over `/tmp` and `/var/tmp`. Anything that must survive a reboot lives in `/data`.
+- NetworkManager stores its connections in `/data/NetworkManager/system-connections`.
+- Journal: `Storage=persistent` under `/data/journal`, `SystemMaxUse=64M`, so diagnostics can see the previous boot.
+- `/data` is ext4 with `data=journal` for config safety, alongside BabelPod's atomic writes (F1 item 2).
+
+## First-boot Wi-Fi setup
+
+With no saved Wi-Fi network, or after factory reset, the box runs a setup network.
+
+1. **Setup network.** NetworkManager hotspot (shared mode, which runs its own DHCP and DNS) with SSID `AirSpin-XXXX`, XXXX matching the display name. Open or WPA2 with a password printed on the label (a decision in `docs/auth-design.md`).
+2. **Captive portal.** DNS answers every name with the box's address, `10.42.0.1`. The portal page explains that setup happens in the AirSpin app and offers a plain web form as a fallback. Apple's captive-network check (`captive.apple.com`) gets the portal page.
+3. **The iOS app** joins the setup network itself (`NEHotspotConfiguration`, join once), then calls the provisioning API.
+4. **Provisioning API**, plain HTTP on port 80, only while in setup mode:
+
+   | Request | Response |
+   |---|---|
+   | `GET /api/provision/info` | `{ unitId, name, firmwareVersion, authMode }` |
+   | `GET /api/provision/networks` | Networks seen, strongest first: `[{ ssid, signal, security }]`. The single radio can't scan well while it's the access point, so the box scans just before starting the setup network and caches the result; `?rescan=1` drops the setup network for about 5 s to scan again. |
+   | `POST /api/provision/wifi` `{ ssid, password, name? }` | `202 { clientToken }`: the first pairing token (`docs/auth-design.md`). The box then stops the setup network and joins. |
+   | `GET /api/provision/status` | `{ state: "setup" \| "joining" \| "failed", error? }`, read after a failure |
+
+5. **Joining.** The box tries the network for up to 60 s. On success it advertises `_babelpod._tcp` with `id=<unitId>` in its TXT record, and the app finds it by that id on the home network. On failure it brings the setup network back, and `status` says why (`wrong-password`, `not-found`, `no-address`).
+6. **Saved network lost later** (router replaced): the box keeps retrying, and brings the setup network up only after 5 minutes without any saved network, so a router reboot doesn't trigger it.
+
+BLE provisioning is a later stretch goal.
+
+## Button and LED
+
+One momentary button on a GPIO pin, and one status LED.
+
+| Action | Effect |
+|---|---|
+| Short press | Opens the 2-minute pairing window (`docs/auth-design.md`) |
+| Hold 10 s | Factory reset: the LED flashes fast, then the box wipes `/data` (settings, plug pairing, paired clients, Wi-Fi), reboots and comes up in setup mode. The system partitions aren't touched. |
+
+LED: slow blink means setup mode, solid means connected, double blink means the pairing window is open, fast blink means factory reset or an update in progress.
+
+## Updates
+
+- **A/B with automatic rollback.** Updates write the inactive root partition. The Pi firmware's `tryboot` (via `autoboot.txt`) boots the new one once. If BabelPod doesn't report healthy within 3 minutes of boot (service up, Wi-Fi joined), the next reboot falls back to the old one. Once healthy, the new partition becomes the default.
+- **Tool:** RAUC. It supports signed bundles, A/B slots, custom bootloader hooks for `tryboot`, and adaptive updates that download only changed blocks over HTTP. Mender and SWUpdate also work but are heavier, or need a server.
+- **Signing:** bundles are signed with a release key kept offline or in GitHub Actions secrets with required reviewers. The box holds the public certificate in the read-only root and rejects anything unsigned.
+- **Size on a Zero 2 W:** a full bundle of ≤ 250 MB downloads in a few minutes on 2.4 GHz Wi-Fi. Writing 1 GB to the SD card takes about 2–4 minutes. Adaptive updates cut both for small releases. Installation runs at low I/O priority, and audio keeps playing; the switch happens at the next reboot the user chooses, or overnight with nothing playing.
+- **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256, minimum version). The app shows an update when one exists, and the user starts it. Automatic overnight updates are opt-in.
+- **Data:** `/data` is shared by both slots, so any config format change has to work in both directions for one release, or rollback breaks settings.
+
+## Diagnostics bundle (opt-in)
+
+- The user starts it in the app (settings → Send diagnostics). The box builds a `.tar.gz` and returns it to the app, which shares it through the iOS share sheet. Nothing is uploaded automatically.
+- Contents: journal from this boot and the previous one, BabelPod `[memory]` samples, `systemd-analyze` output, firmware and package versions, the receiver list, and config with secrets removed (plug pairing code, client tokens, Wi-Fi passwords).
+- Needs a client token, so only paired clients can get it.
+
+## Open questions
+
+1. `rpi-image-gen` or `pi-gen`.
+2. Node 22 or 24, and when to rebuild the airtunes2 prebuilt addon for it.
+3. Setup network open, or with a printed password.
+4. Whether updates install automatically overnight by default.
+5. SD card size and grade for manufacturing (A/B plus `/data` needs at least 4 GB; an industrial card is worth considering for write endurance).
