@@ -165,6 +165,9 @@ tool_mentions=$({ echo "$maintainer_scripts"; find "${search_paths[@]:1}" -xdev 
 # A perl script is fine if it compiles (perl -c, which loads its modules) with perl-base alone
 perl_failures=$(for script in $perl_scripts; do
   chroot "$mount_point" /usr/bin/perl -c "${script#"$mount_point"}" >/dev/null 2>&1 || echo "$script"; done)
+for script in $perl_failures; do
+  echo "perl -c ${script#"$mount_point"}:"; chroot "$mount_point" /usr/bin/perl -c "${script#"$mount_point"}" 2>&1 | head -n 3 | sed 's/^/  /'
+done
 echo "Perl scripts ($(echo "$perl_scripts" | grep -c .), each compiled with perl-base):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
 echo "Of those, failing to compile:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
 echo "Files naming a removed tool:"; echo "${tool_mentions:-none}" | sed "s|^$mount_point|  |"
