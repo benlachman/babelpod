@@ -461,7 +461,7 @@
               <input type="checkbox" id="settingsAutoOffEnabled" onchange="updateAutoOffDetails()" style="transform: scale(1.1); accent-color: #fe0000;" />
               Turn the turntable off after silence
             </label>
-            <p id="autoOffPairNotice" role="status" style="display: none; font-size: 0.85rem; color: #f44336; margin: 0.35rem 0 0;">The stored noise floor and silence threshold need fixing: the noise floor must be at least 3 dB below the silence threshold, or silence auto-off never fires. Adjust them under Advanced and save.</p>
+            <p id="autoOffPairNotice" role="status" style="display: none; font-size: 0.85rem; color: #f44336; margin: 0.35rem 0 0;">Silence auto-off will not fire until the noise floor is at least 3 dB below the threshold. Adjust them under Advanced and save.</p>
             <p id="autoOffDisabledHint" style="font-size: 0.8rem; color: #999; margin: 0.35rem 0 0;">Power stays on until you turn it off.</p>
             <div id="autoOffDetails">
               <label for="settingsAutoOffMinutes">Minutes of silence before turning off</label>
@@ -1287,18 +1287,25 @@
         settings.autoOffIdleMinutes = enabled && idleEnabled
           ? readSettingsNumber("settingsAutoOffIdleMinutes", "Idle minutes", current.autoOffIdleMinutes ?? 30, problems)
           : current.autoOffIdleMinutes ?? 30;
-        settings.autoOffSilenceThresholdDb = enabled
-          ? readSettingsNumber("settingsAutoOffThresholdDb", "Silence threshold", current.autoOffSilenceThresholdDb ?? -43, problems)
-          : current.autoOffSilenceThresholdDb ?? -43;
-        settings.autoOffNoiseFloorDb = enabled
-          ? readSettingsNumber("settingsAutoOffNoiseFloorDb", "Noise floor", current.autoOffNoiseFloorDb ?? -62, problems)
-          : current.autoOffNoiseFloorDb ?? -62;
-        const pairIsValid = settings.autoOffNoiseFloorDb <= settings.autoOffSilenceThresholdDb - MINIMUM_DEAD_BAND_DB;
-        if (enabled && problems.length === 0 && !pairIsValid) {
-          problems.push({
-            elementId: "settingsAutoOffNoiseFloorDb",
-            message: `Noise floor must be at least ${MINIMUM_DEAD_BAND_DB} dB below the silence threshold.`
-          });
+        const storedThresholdDb = current.autoOffSilenceThresholdDb ?? -43;
+        const storedNoiseFloorDb = current.autoOffNoiseFloorDb ?? -62;
+        const thresholdDb = enabled
+          ? readSettingsNumber("settingsAutoOffThresholdDb", "Silence threshold", storedThresholdDb, problems)
+          : storedThresholdDb;
+        const noiseFloorDb = enabled
+          ? readSettingsNumber("settingsAutoOffNoiseFloorDb", "Noise floor", storedNoiseFloorDb, problems)
+          : storedNoiseFloorDb;
+        // The pair goes to the server only when the user changed one of them, so
+        // an untouched (possibly out-of-rule) stored pair never blocks other saves
+        if (thresholdDb !== storedThresholdDb || noiseFloorDb !== storedNoiseFloorDb) {
+          settings.autoOffSilenceThresholdDb = thresholdDb;
+          settings.autoOffNoiseFloorDb = noiseFloorDb;
+          if (problems.length === 0 && noiseFloorDb > thresholdDb - MINIMUM_DEAD_BAND_DB) {
+            problems.push({
+              elementId: "settingsAutoOffNoiseFloorDb",
+              message: `Noise floor must be at least ${MINIMUM_DEAD_BAND_DB} dB below the silence threshold.`
+            });
+          }
         }
         return settings;
       }

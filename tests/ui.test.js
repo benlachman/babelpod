@@ -531,8 +531,29 @@ describe('Web UI — settings ranges match the server', () => {
     expect(field('autoOffPairNotice').style.display).toBe('none');
     fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 });
     expect(field('autoOffPairNotice').style.display).toBe('');
-    expect(field('autoOffPairNotice').textContent).toContain('at least 3 dB below the silence threshold');
+    expect(field('autoOffPairNotice').textContent).toContain('Silence auto-off will not fire until the noise floor is at least 3 dB below the threshold');
     fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -53 });
     expect(field('autoOffPairNotice').style.display).toBe('none');
+  });
+
+  test('the floor and threshold are sent only when one of them changed', () => {
+    save();
+    expect(setConfigEvents()).toHaveLength(1);
+    expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffSilenceThresholdDb');
+    expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffNoiseFloorDb');
+    fire('config', { ...config });
+    field('settingsAutoOffNoiseFloorDb').value = '-70';
+    save();
+    expect(setConfigEvents()[1].data).toMatchObject({ autoOffSilenceThresholdDb: -43, autoOffNoiseFloorDb: -70 });
+  });
+
+  test('an untouched out-of-rule stored pair does not block other saves or get sent', () => {
+    fire('config', { ...config, autoOffSilenceThresholdDb: -50, autoOffNoiseFloorDb: -49 });
+    field('settingsDefaultVolume').value = '70';
+    save();
+    expect(setConfigEvents()).toHaveLength(1);
+    expect(setConfigEvents()[0].data.defaultVolume).toBe(70);
+    expect(setConfigEvents()[0].data).not.toHaveProperty('autoOffNoiseFloorDb');
+    expect(field('settingsError').textContent).toBe('');
   });
 });
