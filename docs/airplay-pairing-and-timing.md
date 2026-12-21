@@ -28,7 +28,7 @@ Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `b
 
 ### 1.2 What a BabelPod flow would need
 
-1. **Server to client:** `pairingCode` `{ outputId, name, kind: 'pin' | 'password', attemptsLeft }`, sent to all clients when the fork reports `need_password` and BabelPod is waiting. This is a new event, so per the repo workflow it needs sign-off and an `API.md` entry. Event naming follows the noun convention.
+1. **Server to client:** `pairingRequested` `{ outputId, name, kind: 'pin' | 'password', attemptsLeft }`, sent to all clients when the fork reports `need_password` and BabelPod is waiting. This is a new event, so per the repo workflow it needs sign-off and an `API.md` entry. Event naming follows the noun convention.
 2. **Client to server:** `setPairingCode` `{ outputId, code }`, session owner only like other control events. The server calls `airtunes.setPasscode(deviceKey, code)`.
 3. **Failure:** a `serverError` on wrong code or timeout. Receivers rate-limit; the fork already parses `BackOff` (`rtsp.js:1465-1470`), so surface it.
 4. **UI:** a code dialog in `index.html` and in the iOS app (feature parity rule). The TV shows a 4-digit code (Apple TV) or the user types a password.
@@ -52,14 +52,15 @@ Follows `API.md` conventions: wrapped payloads, server-to-client nouns, client-t
 
 | Event | Direction | Payload |
 | --- | --- | --- |
-| `pairingCode` | server to all clients | `{ outputId: "air:...", name: "Living Room TV", kind: "pin" \| "password", attempt: 1 }` |
+| `pairingRequested` | server to all clients | `{ outputId: "air:...", name: "Living Room TV", kind: "pin" \| "password", attempt: 1 }` |
 | `setPairingCode` | client to server (owner) | `{ outputId: "air:...", code: "1234" }` |
 | `forgetPairing` | client to server (owner) | `{ outputId: "air:..." }` |
 
-- `pairingCode` means "the receiver is waiting; show a code dialog". Clients show one dialog per `outputId` and close it on the next `output` broadcast that includes that id, or on `serverError`. A client that connects later gets it through `state` (a `pendingPairing` field), so late joiners are not stuck. The server never echoes the code back.
+- `pairingRequested` means "the receiver is waiting; show a code dialog". Clients show one dialog per `outputId` and close it on the next `output` broadcast that includes that id, or on `serverError`. A client that connects later gets it through `state` (a `pendingPairing` field), so late joiners are not stuck. The server never echoes the code back.
 - `setPairingCode`: `code` must be a string of 4 to 8 digits (PIN) or any non-empty string up to 64 characters (password); anything else is ignored. Unknown `outputId`, or an output not awaiting a code, is ignored. Not echoed and not logged.
 - `forgetPairing`: deletes the stored key for that receiver and releases it if active. The server answers with `status` (`"Forgot <name>"`).
-- Errors, all `serverError` with a `message`: wrong code (`"<name>: wrong code, try again"`, then a new `pairingCode` with `attempt` + 1, at most 3), receiver rate-limit (`"<name>: too many attempts, try again in N s"`, from the TLV `BackOff` the fork already parses), and no answer within 60 s (`"<name>: pairing timed out"`).
+- **Server-side limits:** the server caps attempts itself, whatever the clients do: at most 3 codes per receiver per pairing request, then a cool-down that honours the receiver's `BackOff`. Once client tokens exist (`docs/auth-design.md`), `setPairingCode` and `forgetPairing` require an authenticated owner.
+- Errors, all `serverError` with a `message`: wrong code (`"<name>: wrong code, try again"`, then a new `pairingRequested` with `attempt` + 1, at most 3), receiver rate-limit (`"<name>: too many attempts, try again in N s"`, from the TLV `BackOff` the fork already parses), and no answer within 60 s (`"<name>: pairing timed out"`).
 - Adding fields to `state` and new events is additive, not a breaking change, but the repo workflow still asks for discussion before API changes. The iOS app must get the same dialogs.
 
 ## 2. PTP timing
@@ -120,7 +121,7 @@ Both are GitHub clones I read locally on 2026-12-21; line numbers are for those 
 ## 3. Recommendation and effort
 
 1. **Event-channel replies in the fork: S** (about half a day plus a fork release per CLAUDE.md steps). Answer each request with `200 OK`, echoing `CSeq`, as pyatv does. Needs the event socket's frames decrypted and the reply encrypted with `event_credentials` (see 2.1). Test on the Apple TV soak first.
-2. **PIN/code flow: M** (about 3 to 5 days): `pairingCode` / `setPairingCode` events, `API.md`, web and iOS dialogs, key persistence in the fork plus a new fork release, tests. Password-only receivers are a small subset. Needs an API-change discussion first.
+2. **PIN/code flow: M** (about 3 to 5 days): `pairingRequested` / `setPairingCode` events, `API.md`, web and iOS dialogs, key persistence in the fork plus a new fork release, tests. Password-only receivers are a small subset. Needs an API-change discussion first.
 3. **`acl=1` message: S.** Pure UI/status, can ship with item 2 or alone.
 4. **PTP: L** (1 to 2 weeks, **[est]**). Skip for now.
 
