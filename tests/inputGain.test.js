@@ -1,4 +1,3 @@
-const stream = require('stream');
 const {
   clampInputGainDb,
   normalizeInputGainDb,
