@@ -13,9 +13,9 @@ PattyPi is a hand-built Debian 13 (trixie) Raspberry Pi OS install, kernel 6.12,
 | Boot to `Startup finished` | 51 s (6.4 s kernel + 44.5 s userspace) |
 | BabelPod service ready | about 47 s after power-on, 16 s of it inside the service, mostly waiting for an IPv4 address |
 | Slow units at boot | `cloud-init-main` 8.7 s, `apt-daily` 7.9 s, `NetworkManager` 6.5 s, `apt-daily-upgrade` 3.9 s, `cloud-final` 3.4 s, `e2scrub_reap` 3 s, `man-db` 2.7 s, `ModemManager` 2.2 s |
-| RAM visible to Linux | 416 MB. `config.txt` has `dtoverlay=vc4-kms-v3d,cma-128`, reserving 128 MB of contiguous memory for a display the box doesn't have |
-| BabelPod memory | 140 MB peak in the first hour, about 100 MB steady over 24 days, about 137 MB with 8 receivers streaming |
-| Free memory | 175–193 MB over 24 days, plus zram swap |
+| RAM visible to Linux | 415 MB. `config.txt` has `dtoverlay=vc4-kms-v3d,cma-128`, reserving 128 MB of contiguous memory for a display the box doesn't have |
+| BabelPod memory | 150 MB high-water mark since boot, about 100 MB steady over 24 days, about 137 MB with 8 receivers streaming (see `docs/baselines.md`) |
+| Free memory | 172–193 MB over 24 days, plus zram swap |
 | Disk | One 6.8 GB ext4 root, 88% used, plus a 512 MB FAT boot partition |
 
 Time from power-on to first audio and end-to-end latency aren't measured yet (F1 item 8).
@@ -43,7 +43,9 @@ Time from power-on to first audio and end-to-end latency aren't measured yet (F1
 - **Image settings:** the image ships with hostname `airspin`. A oneshot unit at first boot, ordered before NetworkManager and avahi, renames it to `airspin-xxxx`, so every box has a unique, stable mDNS name. It does nothing if the name is already set.
   - **Unit id:** the first 16 hex characters of SHA-256 of the lowercase Pi serial from `/proc/cpuinfo`. The raw serial isn't used, because the id is broadcast on the LAN. BabelPod stores the id in `/data` once computed.
   - **Names:** `xxxx` is the last 4 hex characters of the unit id, lowercase in the hostname. The default display name is `AirSpin-XXXX`, the same 4 characters in uppercase. BabelPod treats `airspin`, `raspberrypi`, `localhost` and an empty hostname as stock.
-  - **One derivation:** the first-boot unit and `lib/unitIdentity.js` must derive the id the same way. SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Overlay for the ADC.
+  - **One derivation:** the first-boot unit and `lib/unitIdentity.js` must derive the id the same way.
+  - **Not a secret:** the unit id is an identifier, not a credential. Pi serials are guessable, and the id is broadcast on the LAN. Nothing may use it to authenticate or to derive a key or password.
+- **Other settings:** SSH off by default (diagnostics instead). `authMode: required` (see `docs/auth-design.md`). Device-tree overlay for the ADC.
 
 ### Measuring boot in CI
 
@@ -70,7 +72,7 @@ With no saved Wi-Fi network, or after factory reset, the box runs a setup networ
 
 1. **Setup network.** NetworkManager hotspot (shared mode, which runs its own DHCP and DNS) with SSID `AirSpin-XXXX`, XXXX matching the display name. WPA2, with a per-unit password.
    - **Manufacturing:** the factory test jig generates the password (random, at least 12 characters from an alphabet without look-alike characters), writes it to the unit's `/data`, and prints it on the label next to a Wi-Fi QR code (`WIFI:T:WPA;S:AirSpin-XXXX;P:<password>;;`), so the app or the phone's camera can join without typing.
-   - Factory reset keeps the password (it lives in a separate file under `/data` that reset leaves in place), so the label stays valid.
+   - The password and the "provisioned before" marker (see `docs/auth-design.md`) live in a separate file under `/data` that factory reset keeps, so the label stays valid.
 2. **Captive portal.** DNS answers every name with the box's address, `10.42.0.1`. The portal page explains that setup happens in the AirSpin app and offers a plain web form as a fallback. Apple's captive-network check (`captive.apple.com`) gets the portal page.
    - BabelPod's Host check (`docs/auth-design.md`) normally refuses names like `captive.apple.com`, so it's off while the box is in setup mode and back on once the box joins the home network.
 3. **The iOS app** joins the setup network itself (`NEHotspotConfiguration`, join once), then calls the provisioning API.
@@ -99,7 +101,7 @@ One momentary button and one status LED on the board.
 | Action | Effect |
 |---|---|
 | Short press | Opens the 2-minute pairing window (`docs/auth-design.md`) |
-| Hold 10 s | Factory reset: the LED flashes fast, then the box wipes `/data` (settings, plug pairing, paired clients, Wi-Fi), reboots and comes up in setup mode. The system partitions aren't touched. |
+| Hold 10 s | Factory reset: the LED flashes fast, then the box wipes everything in `/data` (settings, plug pairing, paired clients, Wi-Fi, logs) except the setup-network password file, reboots and comes up in setup mode. The system partitions aren't touched. |
 
 LED: on from the firmware stage then a steady blink means starting, slow blink means setup mode, solid means connected, double blink means the pairing window is open, fast blink means factory reset or an update in progress.
 
@@ -107,9 +109,10 @@ LED: on from the firmware stage then a steady blink means starting, slow blink m
 
 - **A/B with automatic rollback.** Updates write the inactive root partition. The Pi firmware's `tryboot` (via `autoboot.txt`) boots the new one once. If BabelPod doesn't report healthy within 3 minutes of boot (service up, Wi-Fi joined), the next reboot falls back to the old one. Once healthy, the new partition becomes the default.
 - **Tool:** RAUC. It supports signed bundles, A/B slots, custom bootloader hooks for `tryboot`, and adaptive updates that download only changed blocks over HTTP. Mender and SWUpdate also work but are heavier, or need a server.
-- **Signing:** bundles are signed with a release key kept offline or in GitHub Actions secrets with required reviewers. The box holds the public certificate in the read-only root and rejects anything unsigned.
+- **Signing:** the release signing key is kept offline only, never in GitHub Actions secrets. CI builds the unsigned bundle and attaches it to a draft release. Ben signs it by hand on an offline machine and uploads the signed bundle, which publishes the release. The box holds the public certificate in the read-only root and rejects anything unsigned.
+- **Anti-rollback:** each signed bundle carries the minimum version it may be installed over (`compatible` and a minimum-version field in the RAUC manifest, covered by the signature). The device refuses any bundle older than its own recorded minimum, and raises that minimum when a release sets a higher one. A forged or stale `latest.json` can't push an old, vulnerable release onto a box, because the check doesn't trust the manifest.
 - **Size on a Zero 2 W:** a full bundle of ≤ 250 MB downloads in a few minutes on 2.4 GHz Wi-Fi. Writing 1 GB to the SD card takes about 2–4 minutes. Adaptive updates cut both for small releases. Installation runs at low I/O priority, and audio keeps playing; the switch happens at the next reboot the user chooses, or overnight with nothing playing.
-- **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256, minimum version).
+- **Where updates come from:** GitHub release assets, with a small signed manifest (`latest.json`: version, bundle URL, sha256) used only to find updates; the minimum version that matters is the one inside the signed bundle.
 - **Automatic overnight updates are on by default,** with an opt-out in settings. They never install while audio is playing or has played in the last 30 minutes. The reason: if Apple breaks the AirPlay sender again, the fleet has to recover without every owner opening the app. The app also shows when an update exists and can start it at once.
 - **Data:** `/data` is shared by both slots, so any config format change has to work in both directions for one release, or rollback breaks settings.
 
