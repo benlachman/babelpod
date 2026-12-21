@@ -59,14 +59,13 @@ function waitForEvent(socket, event, predicate = () => true, timeoutMilliseconds
   });
 }
 
-// The receiver's FIFO never reports end-of-file while it is open read-write,
-// so capture ends when we say so. Each chunk is stamped with its arrival time.
+// Each chunk of decoded audio is stamped with its arrival time.
 function startCapture(fifoPath, rawPath) {
-  const fifoDescriptor = fs.openSync(fifoPath, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
   const rawDescriptor = fs.openSync(rawPath, 'w');
   const arrivals = [];
   let totalBytes = 0;
-  const stream = fs.createReadStream(null, { fd: fifoDescriptor, autoClose: false });
+  // Read-write open of a FIFO never blocks, and keeps the FIFO from reporting end-of-file
+  const stream = fs.createReadStream(fifoPath, { flags: 'r+' });
   stream.on('data', (chunk) => {
     fs.writeSync(rawDescriptor, chunk);
     totalBytes += chunk.length;
@@ -77,7 +76,6 @@ function startCapture(fifoPath, rawPath) {
     arrivals,
     stop() {
       stream.destroy();
-      fs.closeSync(fifoDescriptor);
       fs.closeSync(rawDescriptor);
     },
   };
