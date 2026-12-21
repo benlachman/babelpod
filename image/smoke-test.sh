@@ -154,6 +154,8 @@ check "babelpod.service sets BABEL_REBOOT_COMMAND empty (reboot off)" grep -q '^
 # directory and its files are root-owned with no group/world write, and the service user is neither root nor in root's group.
 check "babelpod is not in the root group" bash -c "! chroot '$mount_point' id -nG babelpod | tr ' ' '\n' | grep -qx root"
 check "the babelpod user can load the app and airtunes2" chroot "$mount_point" runuser -u babelpod -- /usr/local/bin/node -e "require('/opt/babelpod/node_modules/airtunes2')"
+# The same imports as lib/plugController.js: matter.js still loads after the node_modules trim
+check "the babelpod user can import matter.js" chroot "$mount_point" runuser -u babelpod -- sh -c "cd /opt/babelpod && /usr/local/bin/node --input-type=module -e \"await import('@matter/main'); await import('@matter/main/clusters'); await import('@matter/main/types'); await import('@project-chip/matter.js'); await import('@project-chip/matter.js/device')\""
 check "the babelpod user can read index.js" chroot "$mount_point" runuser -u babelpod -- test -r /opt/babelpod/index.js
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
 check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"

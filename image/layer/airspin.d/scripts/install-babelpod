@@ -56,6 +56,10 @@ test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node
 chroot "$rootfs" chown -R root:root /opt/babelpod
 chmod -R go-w "$rootfs/opt/babelpod"
 
+# Type declarations, source maps and TypeScript sources: never loaded at runtime
+# (the packages' entry points are compiled .js). About 40 MiB, nearly all matter.js.
+find "$rootfs/opt/babelpod/node_modules" -type f \( -name '*.ts' -o -name '*.cts' -o -name '*.mts' -o -name '*.map' \) -delete
+
 # Drop the build tools: compilers, headers, npm and its caches
 chroot "$rootfs" apt-mark auto g++ make python3 git
 chroot "$rootfs" apt-get autoremove --purge --yes
