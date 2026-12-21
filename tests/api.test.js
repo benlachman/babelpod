@@ -433,8 +433,8 @@ describe('Socket.IO API Contract', () => {
       const serverErrors = collectServerErrors(client);
       let serverLog = '';
       const appendLog = data => { serverLog += data; };
-      serverProcess.stdout.on('data', appendLog);
-      serverProcess.stderr.on('data', appendLog);
+      mainServer.child.stdout.on('data', appendLog);
+      mainServer.child.stderr.on('data', appendLog);
 
       const [killedPid, keptPid] = await selectLocalOutputs(client, ['plughw:7,0', 'plughw:8,0']);
       const outputPromise = waitForEvent(client, 'output', 3000);
@@ -451,8 +451,8 @@ describe('Socket.IO API Contract', () => {
       await waitFor(() => !isRunning(keptPid));
       await sleep(300);
       expect(serverErrors).toHaveLength(1);
-      serverProcess.stdout.off('data', appendLog);
-      serverProcess.stderr.off('data', appendLog);
+      mainServer.child.stdout.off('data', appendLog);
+      mainServer.child.stderr.off('data', appendLog);
     });
 
     test('when it was the only output, the selection empties as when the last output is deselected', async () => {
@@ -471,7 +471,7 @@ describe('Socket.IO API Contract', () => {
       const state = await waitForEvent(observer, 'state');
       observer.disconnect();
       expect(state.selectedOutputs).toEqual([]);
-      expect(serverProcess.exitCode).toBeNull();
+      expect(mainServer.child.exitCode).toBeNull();
       await sleep(300);
       expect(fs.existsSync(pidFile('plughw:7,0'))).toBe(true);
       expect(Number(fs.readFileSync(pidFile('plughw:7,0'), 'utf8'))).toBe(pid);
@@ -1002,9 +1002,12 @@ describe('Socket.IO API Contract', () => {
   });
 
   describe('Autoconnect', () => {
+    // setAutoconnect is owner-only. Take ownership rather than count on being the
+    // first client: another client still connected (a previous test's, or one that
+    // found this server by Bonjour) would otherwise keep it and the event is dropped.
     test('setAutoconnect to listening emits autoconnect state', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const autoconnectPromise = waitForEvent(client, 'autoconnect');
       client.emit('setAutoconnect', { state: 'listening' });
@@ -1014,7 +1017,7 @@ describe('Socket.IO API Contract', () => {
 
     test('setAutoconnect to paused stops outputs and emits state', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       const autoconnectPromise = waitForEvent(client, 'autoconnect');
       client.emit('setAutoconnect', { state: 'paused' });
@@ -1024,7 +1027,7 @@ describe('Socket.IO API Contract', () => {
 
     test('invalid autoconnect state is ignored', async () => {
       client = await connectClient();
-      await waitForEvent(client, 'state');
+      await becomeOwner(client);
 
       client.emit('setAutoconnect', { state: 'invalid' });
       await expect(
@@ -1146,16 +1149,9 @@ describe('Local output whose aplay cannot start', () => {
   });
 
   test('a missing aplay binary deselects the output with one message and the server keeps running', async () => {
-    const port = TEST_PORT + 3;
     // No aplay anywhere on PATH, so the spawn fails (error then close, no exit)
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-      env: { ...process.env, PATH: emptyBinDirectory, BABEL_PORT: String(port), DISABLE_PCM: '1', BABELPOD_DATA_DIR: dataDirectory },
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-    await new Promise((resolve, reject) => {
-      child.on('error', reject);
-      child.stdout.on('data', (data) => data.toString().includes('Babelpod listening') && resolve());
-    });
+    const server = await startTestServer({ dataDirectory, environment: { PATH: emptyBinDirectory } });
+    const { child, port } = server;
     const socket = await connectClient({}, port);
     try {
       await becomeOwner(socket);
@@ -1176,7 +1172,7 @@ describe('Local output whose aplay cannot start', () => {
       expect(child.exitCode).toBeNull();
     } finally {
       socket.disconnect();
-      await new Promise((resolve) => { child.on('exit', resolve); child.kill('SIGTERM'); });
+      await server.stop();
     }
   }, 20000);
 });
