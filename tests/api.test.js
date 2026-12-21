@@ -283,6 +283,32 @@ describe('Socket.IO API Contract', () => {
       await closePollingSession(sid);
     });
 
+    test('closes a refused upgrade even when the client never closes its side', async () => {
+      const net = require('net');
+      const socket = net.connect({ host: '127.0.0.1', port: TEST_PORT, allowHalfOpen: true });
+      const closed = new Promise((resolve) => socket.on('close', resolve));
+      socket.on('error', () => {});
+      let reply = '';
+      socket.on('data', (chunk) => { reply += chunk; });
+      socket.write([
+        'GET /socket.io/?EIO=4&transport=websocket HTTP/1.1', `Host: localhost:${TEST_PORT}`,
+        'Origin: http://evil.example', 'Connection: Upgrade', 'Upgrade: websocket',
+        'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', ''
+      ].join('\r\n'));
+      await new Promise((resolve) => socket.once('end', resolve));
+      expect(reply).toMatch(/^HTTP\/1\.1 403 Forbidden/);
+      expect(reply).toMatch(/\*\.local names/);
+      // Once the server has closed its socket fully, the first write from the
+      // half-open client is answered with a reset and the second fails (EPIPE);
+      // a server that only half-closed would accept both
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      socket.write('still here');
+      setTimeout(() => { if (!socket.destroyed) socket.write('still here'); }, 200);
+      const outcome = await Promise.race([closed.then(() => 'closed'), new Promise((resolve) => setTimeout(() => resolve('open'), 2000))]);
+      socket.destroy();
+      expect(outcome).toBe('closed');
+    });
+
     test('re-checks the websocket upgrade of a polling session', async () => {
       const sid = await openPollingSession();
       expect(await upgradeRequest(sid, { Origin: 'http://evil.example' })).toBe(403);

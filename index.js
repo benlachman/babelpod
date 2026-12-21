@@ -273,7 +273,11 @@ io.engine.use((request, response, next) => {
   // A websocket upgrade: Engine.IO's stand-in response cannot send a status line
   const { socket } = response;
   socket.on('error', () => {});
-  socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(DENIED_HOST_MESSAGE)}\r\n\r\n${DENIED_HOST_MESSAGE}`);
+  // Close fully once the reply is flushed, and within a second regardless, so a
+  // client that never closes its side cannot hold the connection open
+  const destroySocket = () => { if (!socket.destroyed) socket.destroy(); };
+  setTimeout(destroySocket, 1000).unref();
+  socket.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(DENIED_HOST_MESSAGE)}\r\n\r\n${DENIED_HOST_MESSAGE}`, destroySocket);
 });
 
 // Runs after the Origin and Host checks above. In 'required' mode a connection

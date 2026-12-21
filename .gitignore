@@ -8,6 +8,7 @@ babelpod.config.json
 clients.json
 *.corrupt
 # Atomic-write temporary files (lib/atomicWrite.js)
-.*.[0-9]*.tmp
+.babelpod.config.json.*.tmp
+.clients.json.*.tmp
 .matter-storage
 image/work/
