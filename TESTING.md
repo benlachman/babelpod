@@ -165,16 +165,42 @@ Stop the service before editing either file. On shutdown the server writes any p
 
 ### Speaker soak before the `v2.4.9-babelpod.6` tag (real receivers)
 
-CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it with the fork's `babelpod` branch installed on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
+CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
 
-**On hold until the fork's receiver-port PR has merged:** the soak must run on the exact fork commit that will be tagged. Record the fork commit SHA installed on the spare Pi with the results; if the fork changes afterwards, the soak has to be repeated on the new commit.
+**Build under test:** node_airtunes2 commit `53f230c0e8b607afb83b6c3c2d82fde6b39b17f4` (branch `babelpod`), packed by [this run](https://github.com/benlachman/node_airtunes2/actions/runs/51165338252). That is the commit to tag. Record it with the results; if the fork changes afterwards, repeat the soak on the new commit. Nothing is released or tagged by this.
+
+**Steps 1 and 2 have not been run end to end.** The install was tried in a scratch checkout on macOS, and CI installed the package on arm64 Debian, but nobody has downloaded this artifact or installed it on a Pi. If either step fails, stop and report it.
+
+**1. Get the package**, on a computer signed in to `gh` with access to the fork. The download is available until **2027-03-22**:
+
+```bash
+gh api repos/benlachman/node_airtunes2/actions/artifacts/17590929634/zip > airtunes2-soak.zip
+shasum -a 256 airtunes2-soak.zip   # 6a25dfe8b1561f4f6ce8badb02c0f723dbebf2d212b9f1c4c80b3256318ceb14
+unzip airtunes2-soak.zip
+shasum airtunes2-2.4.9-babelpod.6.tgz   # 133c5f89afb172ea5bc451c0fda24bd481f393d3
+scp airtunes2-2.4.9-babelpod.6.tgz <spare-pi>:
+```
+
+After that date, run the fork's `prebuilt.yml` workflow again on the same commit (it needs a branch at that commit) and use the new run's artifact and checksums; they can differ.
+
+**2. Install it** on the spare Pi, with Node 20 as on the owner's Pi, in a BabelPod checkout of current `master`:
+
+```bash
+npm ci --omit=dev
+npm install --no-save --omit=dev ~/airtunes2-2.4.9-babelpod.6.tgz
+grep '"version"' node_modules/airtunes2/package.json   # 2.4.9-babelpod.6
+node -e "require('airtunes2/build/Release/airtunes.node'); console.log('addon loads')"
+sudo systemctl restart babelpod
+```
+
+If the addon does not load, npm skipped the package's install script (npm 11 does that by default): run `(cd node_modules/airtunes2 && node scripts/install.js)` and check again. `npm ci` later puts the pinned release back.
 
 **Receivers:** a single HomePod, a HomePod stereo pair, two speakers at once, an Apple TV and shairport-sync. Record each one's model and software version.
 
 **Log:** keep this open. The fork writes these lines straight to the console, so `LOG_LEVEL` does not hide them:
 
 ```bash
-journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|RTSP error|AirPlay (2|RAOP) session|receiver dropped"
+journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|RTSP (cleanup )?error|port issues|UDP socket error|Receiver .* asked for|malformed packet|Refusing|sync packets|AirPlay (2|RAOP) session|receiver dropped"
 ```
 
 **Before you stop or restart BabelPod, deselect every speaker** and wait for its `closed` line. BabelPod exits without closing AirPlay sessions, so otherwise the count is lost (see `BACKLOG.md`).
@@ -187,6 +213,11 @@ journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake
   - Also fail on `RTSP error from <host>: …`. Expect little detail in it: only one of five fixed messages (such as `could not decrypt response`), or just `Error`, `TypeError` or `RangeError`, because anything longer could contain text from the receiver.
 - [ ] **Drop-outs (HomePods, Apple TV):** play for 60 minutes. During the hour change the volume several times, and add and remove a second speaker. There is no `AirPlay receiver dropped:` line and no "disconnected" message in the app. Watch the first two minutes on the Apple TV: a forum report (not confirmed by us) says it can send an event-channel request about a minute in and end the session about 30 s later if nobody answers.
 - [ ] **Handshake answers (every receiver):** `Handshake reply from <host>: <REQUEST> got <code> (mode <n>): <action>` appears for each unsuccessful answer while connecting. Record every one. No line means every answer was a success. `ignored` is expected to be harmless: BabelPod's sessions use the fork's mode 0, which carries on after an odd answer to `SETPEERS` or `FLUSH`. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection (`SETPEERS` and `FLUSH` over AirPlay 2 only); to repeat them, deselect the speaker and select it again. Changing the volume or the input does not send them. Pass: every receiver that played before still plays.
+- [ ] **Ports (every receiver):** no `Refusing <host>: the SETUP response had no valid audio port` and no `Not sending sync packets to <host>: the SETUP response had no valid control port`. If a speaker that played before is refused, that is a fail. If the second line appears, the speaker should still play: record it, and whether it stays in time with the others.
+- [ ] **Same sender after a restart (HomePods, Apple TV):** with a speaker playing, run `sudo systemctl restart babelpod`, then select the speaker again. It plays without asking for permission again, and the Home app and the speaker show one AirSpin session, not a second or a stuck one. Do this once with the speaker deselected first and once without. The second way loses that session's counts, so do it last.
+- [ ] **Connecting under load:** select every speaker at once, three times, deselecting all of them in between. Each one plays every time, and none of these appear: `port issues`, `Ending the session with <host>: UDP socket error <code>`, `RTSP cleanup error from <host>:`.
+- [ ] **Resend requests (every receiver):** `Receiver <host> asked for <count> packets to be resent, in <requests> requests` appears when a session that played ends, also when the count is 0. Record both numbers and how long it played; there is no threshold yet. Nothing is resent today, and one request counts for at most 100 packets. The numbers decide the resend item in `BACKLOG.md`.
+- [ ] **Malformed packets:** `Dropped a malformed packet on the <socket> socket: <count> bytes` or `<count> more malformed packets dropped` from a real speaker means the fork rejects something it should accept. Record the socket and size.
 - [ ] **Refusals (HomePod or Apple TV):** in the Home app, under Speakers & TV Access, try each setting, then select the speaker. It is deselected each time, with this message:
   - "Only People Sharing This Home": `<Speaker> is set to 'Only People Sharing This Home', which AirSpin can't join. …` That text needs `acl=1` in the speaker's TXT record and a password-type refusal. If the speaker refuses with another code, the message is `<Speaker> refused the connection (code <n>).`; note the code.
   - "Require Password": `<Speaker> needs a code or password to accept AirPlay from AirSpin. …`

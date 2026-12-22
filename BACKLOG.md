@@ -2,11 +2,29 @@
 
 ## Soak test the AirPlay 2 event channel on real HomePods before the v2.4.9-babelpod.6 tag
 
-Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag". It runs on the fork commit that will be tagged, so it waits for the fork's receiver-port PR; record that commit's SHA with the results.
+Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag". The commit to test, and to tag, is node_airtunes2 `53f230c`; the checklist has the package and how to install it. The fork is frozen until the soak is done.
+
+## node_airtunes2 fork: answer requests to resend lost audio packets
+
+A receiver that misses audio packets asks for them on the control port. The fork has never answered: the code was already commented out when we forked it. On Wi-Fi this could cause short gaps, separate from sessions that drop. From `v2.4.9-babelpod.6` the fork logs, at the end of each session, how many packets the receiver asked for. **Decide with the soak's numbers;** if real speakers hardly ever ask, drop this item.
+
+What it would take:
+
+- **History:** keep sent packets for as long as a resend can still be played. The stream runs about 2 s ahead, so at most 2 s, or about 250 packets (352 samples, 8 ms, at most about 1.45 KB each).
+- **Memory (calculated, not measured):** about 0.36 MB for each receiver if the encrypted packets are kept, so 3 MB for 8 receivers. Keeping the shared ALAC packet once and encrypting again on request needs about 0.36 MB in total. Either fits a Zero 2 W (BabelPod used 137 MB with 8 receivers).
+- **CPU:** resending must not delay the 8 ms packet timer. Measure on the Pi with several receivers.
+- **Safety:** requests arrive over UDP and can be forged, so cap the packets resent per request and per second, or the box can be used to flood a speaker.
+- **Format:** resent packets have their own framing in AirPlay 1 and AirPlay 2. Check both against pyatv or OwnTone before writing it, and test on real speakers.
+
+## node_airtunes2 fork: AirPlay 2 to an IPv6 address fails
+
+The AirPlay 2 handshake opens IPv4 UDP sockets on the session's local address, which fails when the session runs over IPv6 (reproduced on macOS with `::1`; not tried on Linux). Up to `v2.4.9-babelpod.5` that is an uncaught exception and BabelPod exits; from fork PR #12 only that session ends. BabelPod prefers a receiver's IPv4 address, so only a speaker reachable solely over IPv6 is affected. Fix: open the sockets in the family of the session's address, and answer timing requests there too.
 
 ## Close AirPlay sessions on shutdown
 
 `shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
+
+**First, in the fork:** `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). Fix: `delete this.devices[key]` in `stop()`, and skip empty entries.
 
 ## Tell clients when pairing works without a shell (with the button)
 
@@ -29,6 +47,15 @@ In `required` mode the pairing window opens only with `SIGUSR2`, which needs a s
 - **"Failed to save settings"** and **"Input gain could not be saved."** are sent to every client, not only the one whose change failed, so other clients show an error for something they did not do.
 
 Add an optional `code` (a stable string) to `serverError`, keeping `message` for display, and list the codes in `API.md`. Send a failure caused by one client's request to that client only, unless others need to know.
+
+## node_airtunes2 fork: `add()` with an impossible port is an uncaught exception
+
+`airtunes.add(host, { port: 70000 })` throws from `net.connect` outside any `try`, because `startHandshake` is called after it in `lib/device_airtunes.js`. BabelPod cannot trigger it today: its ports come from mDNS SRV records, which are 16 bits. Refuse a port outside 1-65535 like any other failed connection, before anything else can supply one.
+
+## node_airtunes2 fork: two small gaps in how a session ends
+
+- `RTSP cleanup error from <host>: <reason>` gives only the error's type unless `debug` is on, so a real bug in a device's own cleanup would be hard to find. Log the stack as well.
+- An `end` listener added to `device.rtsp` before the library's own, if it throws, stops the device's cleanup and leaves three UDP sockets open. BabelPod adds none.
 
 ## Decide what an uncaught exception should do
 

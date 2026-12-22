@@ -39,6 +39,8 @@ Claim tags: **[code]** from our code (fork `benlachman/node_airtunes2` branch `b
 
 Password receivers (RAOP, digest auth, `rtsp.js:1272-1301`) need no key storage, only a saved password. Treat the password as a secret with the same 0600 rule.
 
+**Required before any PIN pairing ships:** the fork generates its pair-verify key from a fixed all-zero seed (`curve25519_js.generateKeyPair(Buffer.alloc(32))` in `lib/rtsp.js`), so the "ephemeral" key is the same everywhere and not secret. Use random bytes for each session. Transient pairing, which BabelPod uses today, never reaches that step. **[code]**
+
 ### 1.3 "Only people sharing this home"
 
 - Receivers with HomeKit access control set the TXT record `acl=1`. pyatv treats that as pairing disabled: "only devices belonging to the same home (not supported by pyatv)" (`pyatv/protocols/airplay/utils.py:266-269`, pyatv `b277a4c`, 2026-06-19). **[src]** https://github.com/postlund/pyatv/blob/b277a4c8222ecdcbaab8a24e3e713ca44765adb4/pyatv/protocols/airplay/utils.py, checked 2026-12-21. That `acl=1` means "home members only" is pyatv's code comment; I found no Apple documentation, so treat the exact meaning as **unverified**.
