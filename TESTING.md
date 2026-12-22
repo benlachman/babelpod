@@ -163,6 +163,26 @@ Stop the service before editing either file. On shutdown the server writes any p
 - [ ] 8.1 `sudo systemctl stop babelpod`. Restore the backups from 1.3 with `cp -p ~/babelpod.config.json.before-auth-test "$DATA_DIR/babelpod.config.json"` and, if one was saved, `cp -p ~/clients.json.before-auth-test "$DATA_DIR/clients.json"`; otherwise `rm -f "$DATA_DIR/clients.json"`. Then `sudo systemctl start babelpod`. Expected: TXT `auth=off`, and A and B both work without pairing.
 - [ ] 8.2 Delete the token files: `rm -f ~/auth-test-responses.txt ~/auth-test-tokens.txt ~/*.before-auth-test`. In each browser, clear the site's cookies for `<pi-hostname>.local` (the `babelpod_token` cookie is `HttpOnly`, so do it in the browser's site settings).
 
+### Speaker soak before the `v2.4.9-babelpod.6` tag (real receivers)
+
+CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it with the fork's `babelpod` branch installed on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
+
+**Receivers:** a single HomePod, a HomePod stereo pair, two speakers at once, an Apple TV and shairport-sync. Record each one's model and software version.
+
+**Log:** keep this open. The fork writes these lines straight to the console, so `LOG_LEVEL` does not hide them:
+
+```bash
+journalctl -u babelpod -f -o cat | grep -E "Receiving request|[Ee]vent ?(channel|socket)|AirPlay (2|RAOP) session|receiver dropped"
+```
+
+- [ ] **Event channel (HomePods, Apple TV):** none of these appear: `Event channel error from <ip>:` (a frame could not be decrypted; the channel is then closed), `Skipping the event channel for <ip>:` or `eventsocket.error`. Their absence does not prove that a request arrived and was answered: the fork logs `event channel request: <request line>` only with its `debug` option, which BabelPod does not set (see `BACKLOG.md`). To see it, add `debug: true` to the `airtunes.add()` options in `index.js` on the spare Pi. That logs full responses, so do not share the log.
+- [ ] **Drop-outs (HomePods, Apple TV):** play for 60 minutes. During the hour change the volume several times, and add and remove a second speaker. There is no `AirPlay receiver dropped:` line and no "disconnected" message in the app. Watch the first two minutes on the Apple TV: a forum report (not confirmed by us) says it can send an event-channel request about a minute in and end the session about 30 s later if nobody answers.
+- [ ] **Handshake answers (every receiver):** `Receiving request: <ip> <METHOD>` shows each request the receiver answered. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection, while connecting (`SETPEERS` and `FLUSH` over AirPlay 2 only). To repeat them, deselect the speaker and select it again; changing the volume or the input does not send them. The status code is not in that line: a refusal of `SETUP` or `RECORD` shows its code in the app message, but an odd answer to `SETPEERS` or `FLUSH` is ignored silently in the fork's mode 0, which BabelPod's sessions use (see `BACKLOG.md`). Pass: every receiver that played before still plays.
+- [ ] **Refusals (HomePod or Apple TV):** in the Home app, under Speakers & TV Access, try each setting, then select the speaker. It is deselected each time, with this message:
+  - "Only People Sharing This Home": `<Speaker> is set to 'Only People Sharing This Home', which AirSpin can't join. …` That text needs `acl=1` in the speaker's TXT record and a password-type refusal. If the speaker refuses with another code, the message is `<Speaker> refused the connection (code <n>).`; note the code.
+  - "Require Password": `<Speaker> needs a code or password to accept AirPlay from AirSpin. …`
+  - Set it back to "Anyone on the Same Network" and select it again: it plays.
+
 ## Automated Testing
 
 These run in CI on every pull request (`.github/workflows/`):
