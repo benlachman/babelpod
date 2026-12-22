@@ -167,12 +167,14 @@ Stop the service before editing either file. On shutdown the server writes any p
 
 CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it with the fork's `babelpod` branch installed on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
 
+**On hold until the fork's receiver-port PR has merged:** the soak must run on the exact fork commit that will be tagged. Record the fork commit SHA installed on the spare Pi with the results; if the fork changes afterwards, the soak has to be repeated on the new commit.
+
 **Receivers:** a single HomePod, a HomePod stereo pair, two speakers at once, an Apple TV and shairport-sync. Record each one's model and software version.
 
 **Log:** keep this open. The fork writes these lines straight to the console, so `LOG_LEVEL` does not hide them:
 
 ```bash
-journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|AirPlay (2|RAOP) session|receiver dropped"
+journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|RTSP error|AirPlay (2|RAOP) session|receiver dropped"
 ```
 
 **Before you stop or restart BabelPod, deselect every speaker** and wait for its `closed` line. BabelPod exits without closing AirPlay sessions, so otherwise the count is lost (see `BACKLOG.md`).
@@ -181,7 +183,8 @@ journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake
   - `Event channel to <host>:<port> connected`
   - `Event channel to <host>:<port> answered its first request`, only if the speaker sent one.
   - `Event channel to <host>:<port> closed, requests answered: <count>` when the session ends. Write the count down. `0` means the speaker never asked, so that session says nothing about our answers; at least one session per receiver type should show more than 0.
-  - Fail if any of these appear: `Event channel error from <host>:` (a frame could not be decrypted), `closed without connecting`, `Skipping the event channel for <host>:`, or `eventsocket.error` while the speaker is still playing.
+  - Fail if any of these appear: `Event channel error from <host>:` (a frame could not be decrypted), `closed without connecting`, `Skipping the event channel for <host>:`, or `eventsocket.error <code>` while the speaker is still playing.
+  - Also fail on `RTSP error from <host>: …`. Expect little detail in it: only one of five fixed messages (such as `could not decrypt response`), or just `Error`, `TypeError` or `RangeError`, because anything longer could contain text from the receiver.
 - [ ] **Drop-outs (HomePods, Apple TV):** play for 60 minutes. During the hour change the volume several times, and add and remove a second speaker. There is no `AirPlay receiver dropped:` line and no "disconnected" message in the app. Watch the first two minutes on the Apple TV: a forum report (not confirmed by us) says it can send an event-channel request about a minute in and end the session about 30 s later if nobody answers.
 - [ ] **Handshake answers (every receiver):** `Handshake reply from <host>: <REQUEST> got <code> (mode <n>): <action>` appears for each unsuccessful answer while connecting. Record every one. No line means every answer was a success. `ignored` is expected to be harmless: BabelPod's sessions use the fork's mode 0, which carries on after an odd answer to `SETPEERS` or `FLUSH`. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection (`SETPEERS` and `FLUSH` over AirPlay 2 only); to repeat them, deselect the speaker and select it again. Changing the volume or the input does not send them. Pass: every receiver that played before still plays.
 - [ ] **Refusals (HomePod or Apple TV):** in the Home app, under Speakers & TV Access, try each setting, then select the speaker. It is deselected each time, with this message:
