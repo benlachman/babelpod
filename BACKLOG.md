@@ -8,6 +8,21 @@ Whether the fork's event-channel HKDF info strings and framing match a real Home
 
 `shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
 
+## Tell clients when pairing works without a shell (with the button)
+
+In `required` mode the pairing window opens only with `SIGUSR2`, which needs a shell. A client cannot tell whether its user could ever pair a second device, so the iOS app hides its "Require pairing" switch. When the box's button is implemented, add `hasPairingButton: true` to `state`: present only when a button is configured and working, absent otherwise, like `canRebootHost`. Additive, documented in `API.md` in the same PR. Another way of opening the window (approval from a paired phone, for example) gets its own field.
+
+Decide in the same PR whether the server should refuse `setConfig` `authMode: "required"` when no such way exists and there is no shell, as on the firmware image: hiding the switch in the app does not stop another paired client from sending it.
+
+## Machine-readable error codes
+
+`serverError` carries only `{ message }`, so a client that must react to a particular failure has to match English text. Known cases:
+
+- **Authentication mode:** the iOS app matches the text of a rejected `setConfig` `authMode` (not paired, invalid value).
+- **"Failed to save settings"** and **"Input gain could not be saved."** are sent to every client, not only the one whose change failed, so other clients show an error for something they did not do.
+
+Add an optional `code` (a stable string) to `serverError`, keeping `message` for display, and list the codes in `API.md`. Send a failure caused by one client's request to that client only, unless others need to know.
+
 ## Decide what an uncaught exception should do
 
 Any uncaught exception ends the whole server (`process.on('uncaughtException')` in `index.js` exits with status 1 and systemd restarts it after 5 s). So a bug on one speaker's path in `node_airtunes2` stops every output, and if that speaker is a default output it can happen again after each restart. This is a design decision; nothing has been changed yet. Options:
