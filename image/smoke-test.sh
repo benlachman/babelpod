@@ -67,17 +67,25 @@ remove_scratch_directory() {
 }
 
 # Unmounts in reverse order of mounting, checking each, then detaches the loop device
+# Fails the script (exit status 1) if anything stays mounted or the loop device stays attached.
 cleanup() {
-  local target
+  local target cleanup_failed=0
   for target in "$overlay_root/dev" "$overlay_root" "$overlay_store" "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
     if [ "$target" != /dev ] && [ "$target" != /mnt ] && mountpoint -q "$target" 2>/dev/null; then
-      umount "$target" || echo "WARNING: could not unmount $target" >&2
+      if ! umount "$target"; then
+        echo "WARNING: could not unmount $target; what holds it:" >&2
+        findmnt -R "$target" >&2; fuser -vm "$target" >&2
+        sleep 2
+        umount "$target" || { echo "ERROR: $target is still mounted" >&2; cleanup_failed=1; }
+      fi
     fi
   done
   if [ -n "$loop_device" ]; then
-    losetup --detach "$loop_device" || echo "WARNING: could not detach $loop_device" >&2
+    losetup --detach "$loop_device" || { echo "ERROR: could not detach $loop_device" >&2; cleanup_failed=1; }
   fi
-  remove_scratch_directory
+  remove_scratch_directory || cleanup_failed=1
+  if [ "$cleanup_failed" -ne 0 ]; then exit 1; fi
+  echo "Cleanup: everything unmounted, loop device detached, scratch directory removed"
 }
 
 # Proof that the guard refuses to delete while something is mounted underneath.

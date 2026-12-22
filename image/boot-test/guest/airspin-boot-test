@@ -117,5 +117,7 @@ echo "BOOT-TEST failed units: ${failed_units:-none}"
 check "no failed units" test -z "$failed_units"
 removed_tool_warnings=$(journalctl -b -p warning --no-pager | grep -Ei 'vconsole|console-setup|keyboard|eeprom|loadkeys|setfont|perl|dtoverlay' || true)
 echo "BOOT-TEST warnings naming removed tools: ${removed_tool_warnings:-none}"
+echo "BOOT-TEST Bluetooth journal lines (what pulls in bluetooth.target):"
+journalctl -b --no-pager -o cat | grep -E 'hci_uart_bcm|hci0|bluetooth\.target' | sed 's/^/BOOT-TEST       /'
 echo "BOOT-TEST babelpod.service log (last 40 lines):"
 journalctl -b -u babelpod.service --no-pager --lines=40 | sed 's/^/BOOT-TEST       /'
