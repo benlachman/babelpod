@@ -4,7 +4,7 @@
 >
 > **Status: booted under QEMU only, not for end users.** CI builds the image, checks it by loop-mounting the root filesystem, then boots it under QEMU (see "Boot test"). Nobody has booted it on a Pi Zero 2 W, so Wi-Fi and real audio hardware are untested. Don't flash it for anything but development.
 
-Builds a flashable Raspberry Pi Zero 2 W image that runs BabelPod. The design is in `docs/firmware-image.md` (on the `docs/claude_local_firmware-image` branch). This is the first slice: a bootable system with BabelPod installed. A/B updates, provisioning and the rest come later.
+Builds a flashable Raspberry Pi Zero 2 W image that runs BabelPod. The design is in `docs/firmware-image.md`. This is the first slice: a bootable system with BabelPod installed. A/B updates, provisioning and the rest come later.
 
 ## Builder
 
