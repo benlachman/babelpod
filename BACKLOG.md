@@ -20,11 +20,21 @@ What it would take:
 
 The AirPlay 2 handshake opens IPv4 UDP sockets on the session's local address, which fails when the session runs over IPv6 (reproduced on macOS with `::1`; not tried on Linux). Up to `v2.4.9-babelpod.5` that is an uncaught exception and BabelPod exits; from fork PR #12 only that session ends. BabelPod prefers a receiver's IPv4 address, so only a speaker reachable solely over IPv6 is affected. Fix: open the sockets in the family of the session's address, and answer timing requests there too.
 
-## Close AirPlay sessions on shutdown
+## node_airtunes2 fork: TEARDOWN is not encrypted on an AirPlay 2 session
 
-`shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
+After pairing, every request goes through the encrypted channel (`sendNextRequest`, `lib/rtsp.js:1336` at `53f230c`) except `TEARDOWN`, which `lib/rtsp.js:1322` writes in the clear. `v2.4.9-babelpod.5` has the same lines. This is from reading the code, plus a run against the fork's own test receiver, which never saw a `TEARDOWN`; no real speaker was checked. A HomePod or Apple TV therefore sees unreadable bytes and a closed connection each time it is deselected or BabelPod stops. AirPlay 1 receivers get a proper one. Left alone because it works today and a fix changes what speakers receive. If the speaker soak shows they mind (a stuck session, or a speaker that stays busy), encrypt it, build a new package and repeat the soak.
 
-**First, in the fork:** `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). Fix: `delete this.devices[key]` in `stop()`, and skip empty entries.
+## node_airtunes2 fork: `stopAll()` throws after any device was stopped
+
+`airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). BabelPod does not call it: shutdown stops each active receiver by its key. Fix: `delete this.devices[key]` in `stop()`, and skip empty entries.
+
+## `systemctl stop` can end with exit status 1
+
+systemd signals `arecord` at the same moment as Node. If Node handles `arecord`'s exit before its own SIGTERM, it takes the "exiting for systemd restart" path and exits 1: the unit shows as failed after a stop, and AirPlay sessions are not closed. Found by reading the code; not seen in a log. Possible fix: put off the decision for a moment after `arecord` exits, or set `KillMode=mixed` so only Node gets the SIGTERM.
+
+## Remember the selected speakers across a restart (owner's decision)
+
+The current selection lives in memory and is empty after every restart; only the default outputs are saved. Restoring it would be a new feature, and a box could then start playing to speakers by itself after a power cut, so it waits for the owner to ask for it.
 
 ## Tell clients when pairing works without a shell (with the button)
 
