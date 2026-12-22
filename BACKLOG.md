@@ -28,6 +28,10 @@ After pairing, every request goes through the encrypted channel (`sendNextReques
 
 `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). BabelPod does not call it: shutdown stops each active receiver by its key. Fix: `delete this.devices[key]` in `stop()`, and skip empty entries.
 
+## `systemctl stop` can end with exit status 1
+
+systemd signals `arecord` at the same moment as Node. If Node handles `arecord`'s exit before its own SIGTERM, it takes the "exiting for systemd restart" path and exits 1: the unit shows as failed after a stop, and AirPlay sessions are not closed. Found by reading the code; not seen in a log. Possible fix: put off the decision for a moment after `arecord` exits, or set `KillMode=mixed` so only Node gets the SIGTERM.
+
 ## Remember the selected speakers across a restart (owner's decision)
 
 The current selection lives in memory and is empty after every restart; only the default outputs are saved. Restoring it would be a new feature, and a box could then start playing to speakers by itself after a power cut, so it waits for the owner to ask for it.

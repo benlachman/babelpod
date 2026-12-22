@@ -137,6 +137,24 @@ describe('with a stand-in AirPlay library', () => {
     expectCleanExit(await stopAndTime('SIGTERM'));
     expect(server.output.stdout).toContain('closed 127.0.0.1:7001');
     expect(server.output.stdout).toContain('closed 127.0.0.1:7002');
+    expect(server.output.stdout).toContain('Client disconnected'); // before the exit, so it can't ask for anything more
+  }, 30000);
+
+  test('a speaker that cannot be stopped does not keep the next one from closing', async () => {
+    server = await start(speakers, { FAKE_AIRTUNES_CLOSE_MILLISECONDS: '100', FAKE_AIRTUNES_THROW_ON_STOP: '127.0.0.1:7001' });
+    await selectOutputs(['air:Kitchen', 'air:Office']);
+    expectCleanExit(await stopAndTime('SIGTERM'));
+    expect(server.output.stderr).toContain('Error stopping AirPlay device 127.0.0.1:7001');
+    expect(server.output.stdout).toContain('closed 127.0.0.1:7002');
+  }, 30000);
+
+  test('a speaker announced at a new address during the wait gets no new session', async () => {
+    server = await start(speakers, { FAKE_AIRTUNES_CLOSE_MILLISECONDS: '100', FAKE_AIRPLAY_MOVE_ON_SIGTERM: '127.0.0.2' });
+    await selectOutputs(['air:Kitchen']);
+    expectCleanExit(await stopAndTime('SIGTERM'));
+    expect(server.output.stdout).toContain('Kitchen moved from 127.0.0.1 to 127.0.0.2');
+    expect(server.output.stdout).toContain('added 127.0.0.1:7001');
+    expect(server.output.stdout).not.toContain('added 127.0.0.2');
   }, 30000);
 
   test('a session that never closes does not hold the exit', async () => {
@@ -147,18 +165,20 @@ describe('with a stand-in AirPlay library', () => {
   }, 30000);
 
   test('a second signal exits at once', async () => {
-    // The second signal arrives while the first is being handled, so without the
-    // early exit the session would close, and say so, before the wait ends
+    // The second signal arrives while the first is being handled. It must neither
+    // wait (the session would close, and say so) nor run the shutdown again
     server = await start(speakers, { FAKE_AIRTUNES_CLOSE_MILLISECONDS: '200', FAKE_AIRTUNES_SIGNAL_ON_STOP: 'SIGINT' });
     await selectOutputs(['air:Kitchen']);
     expectCleanExit(await stopAndTime('SIGTERM'));
     expect(server.output.stdout).not.toContain('closed 127');
+    expect(server.output.stdout.match(/Shutting down gracefully/g)).toHaveLength(1);
   }, 30000);
 
   test('with no speaker selected there is no wait and nothing is stopped', async () => {
     server = await start(speakers, { FAKE_AIRTUNES_CLOSE_MILLISECONDS: '0' });
     await connect();
     expectCleanExit(await stopAndTime('SIGTERM'));
+    expect(Number(/exited (\d+) ms after SIGTERM/.exec(server.output.stdout)[1])).toBeLessThan(300);
     expect(server.output.stdout).not.toContain('closed 127');
   }, 30000);
 

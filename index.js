@@ -1119,6 +1119,7 @@ function setupArecordHandlers(devId, generation) {
 // =======================
 let volume = config.defaultVolume || 50;
 let selectedOutputs = [];
+let shuttingDown = false;
 
 // Per-output (per-speaker) volume — absolute gain 0-100 per output, keyed by
 // stable uiId. Only AirPlay outputs support independent gain (local ALSA
@@ -1457,7 +1458,7 @@ else advertiseService();
 // =======================
 // Start the session to one receiver of an output.
 function startAirplayDevice(ud, device) {
-  if (shuttingDown) return; // a restart timer can still fire while sessions close
+  if (shuttingDown) return; // an address change or a restart timer can still ask while sessions close
   try {
     const deviceKey = `${device.host}:${device.port}`;
     const airplay2 = config.airplay2Enabled !== false && airplaySupportsTransientPairing(device.txt);
@@ -2018,7 +2019,6 @@ process.on('unhandledRejection', (reason, promise) => {
 // Graceful shutdown. Stopping an AirPlay session never waits for the receiver;
 // the wait only lets our own sockets send their last data and close.
 const AIRPLAY_CLOSE_MILLISECONDS = 500;
-let shuttingDown = false;
 function shutdownGracefully() {
   if (shuttingDown) process.exit(0); // a second signal does not wait
   shuttingDown = true;
