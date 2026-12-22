@@ -21,8 +21,11 @@ echo "${node_sha256}  $download_directory/$node_tarball" | sha256sum --check --s
 mkdir -p "$rootfs/usr/local"
 tar --extract --xz --file "$download_directory/$node_tarball" \
   --directory "$rootfs/usr/local" --strip-components=1 \
-  --exclude='*/CHANGELOG.md' --exclude='*/README.md' --exclude='*/LICENSE' \
+  --exclude='*/CHANGELOG.md' --exclude='*/README.md' \
   --exclude='*/share/doc' --exclude='*/share/man'
+# Node's licence notices go where Debian keeps them
+mkdir -p "$rootfs/usr/share/doc/nodejs"
+mv "$rootfs/usr/local/LICENSE" "$rootfs/usr/share/doc/nodejs/LICENSE"
 
 # BabelPod
 mkdir -p "$rootfs/opt/babelpod"
@@ -55,6 +58,11 @@ test -f "$rootfs/opt/babelpod/node_modules/airtunes2/build/Release/airtunes.node
 # The code is root-owned and not writable by the service user (it writes only to /data)
 chroot "$rootfs" chown -R root:root /opt/babelpod
 chmod -R go-w "$rootfs/opt/babelpod"
+
+# Type declarations, source maps and TypeScript sources: never loaded at runtime
+# (the packages' entry points are compiled .js). About 44 MiB of data in thousands of
+# small files, nearly all matter.js: node_modules goes from 167 to 58 MiB on disk.
+find "$rootfs/opt/babelpod/node_modules" -type f \( -name '*.ts' -o -name '*.cts' -o -name '*.mts' -o -name '*.map' \) -delete
 
 # Drop the build tools: compilers, headers, npm and its caches
 chroot "$rootfs" apt-mark auto g++ make python3 git

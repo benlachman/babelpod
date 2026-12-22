@@ -41,8 +41,10 @@ sudo image/smoke-test.sh image/work/airspin-0.1.0.img.xz
 - `airspin-seed-config` (run as the `babelpod` user before BabelPod starts) writes `/data/babelpod.config.json` with `"autoOffIdleEnabled": true` only if no config exists there. BabelPod does not read `/data` yet (see below), so this takes effect once it does.
 - No SSH server. The `pi` account that rpi-image-gen always creates is locked (no password, no sudo, shell `/usr/sbin/nologin`). No console autologin is configured, the serial console is removed from the kernel command line, and `serial-getty@` is masked. The smoke test asserts each.
 - Wi-Fi regulatory country `US` (`ieee80211.regdom` in `config/airspin.yaml`, written by rpi-image-gen to `/etc/modprobe.d/cfg80211_regdomain.conf`, and `cfg80211.ieee80211_regdom=US` on the kernel command line). Without a country the kernel uses the restrictive world domain, which would break the setup network. The image saves no rfkill state, so Wi-Fi is not blocked. Units sold elsewhere will need a country decision.
-- `make` stays installed (something in the base depends on it); gcc and g++ are gone.
-- Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages, no compilers (they are installed for the build and autoremoved).
+- Root filesystem: 501 MiB used. The smoke test fails above 526 MiB; `docs/baselines.md` lists what was removed to get there and how to raise the limit. `raspi-utils-core` stays for `vcgencmd get_throttled` (undervoltage). No `rpi-eeprom` (the Zero 2 W has no EEPROM), the rest of `raspi-utils` (`dtoverlay`, EEPROM and OTP tools), console keyboard and font setup, perl (except the essential `perl-base`), binutils or `make`.
+- `airspin-throttle-log.service` (root, sandboxed to `/dev/vcio`) logs `vcgencmd get_throttled` to the journal under the tag `airspin-throttle` at boot, and `airspin-throttle-log.timer` repeats it hourly. `throttled=0x0` is healthy; bit 0 is undervoltage now, bit 16 undervoltage since boot. Under QEMU it prints no real value, and a value from real hardware has not been observed yet.
+- Node's licence is in `/usr/share/doc/nodejs/LICENSE`.
+- Masked: apt-daily and apt-daily-upgrade timers, man-db, e2scrub, ModemManager, cloud-init units. No man pages or Debian changelogs, no compilers (they are installed for the build and autoremoved), and no TypeScript sources, type declarations or source maps in `node_modules`.
 
 ## Service sandbox
 
@@ -61,7 +63,9 @@ Left off on purpose: `MemoryDenyWriteExecute` (V8's JIT needs writable+executabl
 - with the kernel's `snd-dummy` card loaded, BabelPod lists it, and under the unit's own sandbox (a copy of the installed unit with only `ExecStart` replaced) `/proc/asound` is readable and `arecord`/`aplay` open the card;
 - the same sandbox can join the mDNS multicast groups, writes to `/data` but not `/opt/babelpod` or `/etc`, and the running service has `NoNewPrivs`, a seccomp filter and no capabilities and holds a UDP socket on port 5353;
 - the hostname is `airspin-XXXX` if the virtual Pi has a usable serial, otherwise stays `airspin` with `airspin-hostname.service` logging why;
-- the journal has no `EPERM`, `seccomp`, audit denial or `Operation not permitted` for `babelpod.service`.
+- the journal has no `EPERM`, `seccomp`, audit denial or `Operation not permitted` for `babelpod.service`;
+- `airspin-throttle-log.service` ran at boot and logged under `airspin-throttle` (QEMU's VideoCore mailbox returns no real value, so the content is not checked);
+- `systemctl --failed` is empty. The log also prints any warning naming a tool `docs/baselines.md` lists as removed.
 
 Stand-ins the harness adds to the copy: the test service, a udev rule that sets `RPI_ONBOOTDEV` on the SD card (the Pi firmware does this; the image's udev rules turn it into `/dev/disk/by-slot/*`, which `fstab` uses, and without it the boot drops to emergency mode), the kernel `snd-dummy` module for a sound card, and a `dummy0` interface when the emulated USB network has no IPv4 address yet. The kernel command line is the image's own with the root device and console swapped (`root=/dev/mmcblk0p2`, `console=ttyAMA1`). A boot takes about 3 minutes under emulation, and `babelpod.service` waits its 60 s for an IPv4 address there because the image has no wired network profile.
 
@@ -69,10 +73,32 @@ The serial console log and the guest journal are uploaded as the `boot-test-*` a
 
 **Not covered:** the Pi firmware and VideoCore boot, `config.txt` and device-tree overlays, real audio hardware (a virtual dummy card stands in), Wi-Fi and Bluetooth, the real Pi serial number, the sound card timing, and real mDNS peers (the emulated network has none, so AirPlay discovery finds nothing).
 
+## First boot on a real Zero 2 W
+
+What QEMU can't prove. The image has no login, so most checks read the card afterwards on a Linux machine: one with a recent systemd for `journalctl -D` (Debian 13 or Ubuntu 24.04, so it reads the image's journal format) and, for the last row, a Debian-family host for `dpkg --root`. Before the first boot, give it a Wi-Fi network: mount the root partition (`sudo mount /dev/sdX2 /mnt`) and write `/mnt/etc/NetworkManager/system-connections/test.nmconnection` (mode 0600, owner root) with `[connection] id=test type=wifi`, `[wifi] ssid=<network>`, `[wifi-security] key-mgmt=wpa-psk psk=<password>` and `[ipv4] method=auto`. Boot it with a USB audio interface attached, use it as listed, power it off, and mount the card again. Then `J="journalctl -D /mnt/var/log/journal --no-pager -b $(journalctl -D /mnt/var/log/journal --list-boots --no-pager | tail -n 1 | awk '{print $2}')"`.
+
+| Check | Command | Expected |
+|---|---|---|
+| No failed units | `$J \| grep -E 'Failed with result\|Failed to start'` | No output |
+| No warnings naming removed tools | `$J -p warning \| grep -Ei 'vconsole\|console-setup\|keyboard\|eeprom\|loadkeys\|setfont\|perl\|dtoverlay'` | No output |
+| Wi-Fi associates | `$J -u NetworkManager \| grep -E "device \(wlan0\): state change: .* -> activated"` | One line |
+| Regulatory domain US | `$J -k \| grep -o 'cfg80211.ieee80211_regdom=US'` and `$J -k \| grep -i 'regulatory' \| grep -i fail` | First prints the setting; second prints nothing |
+| Wi-Fi firmware loads | `$J -k \| grep brcmfmac` | A `Firmware: BCM43430` (or 43436) version line; no `failed`, `error` or `-2` lines |
+| Bluetooth | `$J \| grep -Ei 'bluetooth\|bluetoothd'` and `$J -p err \| grep -i blue` | `Reached target bluetooth.target` may appear (see "Known gaps"); no failed Bluetooth unit, and no `bluetoothd` (bluez is not installed) |
+| Undervoltage | `$J -t airspin-throttle` | `throttled=0x0` with a good supply. Bit 0 or 16 set means undervoltage |
+| Hostname from the serial | `cat /mnt/etc/hostname`; `$J -u airspin-hostname` | `airspin-` and four hex digits; the log names the change |
+| Audio for 10 minutes | Capture from the USB input and play to a local and an AirPlay output from the web UI for 10 minutes; then `$J -u babelpod \| grep -i servererror` | Capture and playback run the whole time, it sounds right by ear with no dropouts, and no `serverError`. BabelPod does not log xruns yet (`BACKLOG.md`), so they can't be counted |
+| Survives a power cut | While playing, pull the power; re-power, wait 2 minutes, open the web UI; afterwards `journalctl -D /mnt/var/log/journal --list-boots` | UI works and plays again; both boots are listed |
+| mDNS and the UI | From a Mac on the same network: `dns-sd -B _babelpod._tcp` and `curl -s -o /dev/null -w '%{http_code}\n' http://airspin-XXXX.local:3000/` | The unit is listed; `200` |
+| Root size and packages | `df -m /mnt \| tail -n 1`; `sudo dpkg --root=/mnt --audit` | About 501 MiB used; no output from `dpkg --audit` |
+
+Limits of the automated checks behind this table: the smoke test's perl check is static (it sees only top-of-line `use` and `require`, not modules loaded by string `eval` or computed names), and `airspin-throttle-log.service` has run only under QEMU, so no real `throttled=` value has ever been observed.
+
 ## Known gaps in this slice
 
 - **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
 - **Lockfile:** dependencies are installed with `npm ci --omit=dev` from `package-lock.json`, which records an `integrity` hash for the airtunes2 tarball.
+- `bluetooth.target` is reached at boot even though nothing uses Bluetooth. The boot test prints the journal lines: the kernel's `hci_uart_bcm` driver binds the Zero 2 W's Bluetooth UART (from the device tree) and registers `hci0`, and `Reached target bluetooth.target` follows. systemd's `/usr/lib/udev/rules.d/99-systemd.rules`, the only file in the image that names the target (the smoke test prints it), pulls the target in for a Bluetooth device. Under QEMU `hci0` then logs `command 0xfc18 tx timeout` and `Failed to set baudrate`, because the emulated UART has no Bluetooth chip behind it. No bluez is installed, so no `bluetoothd` runs.
 - Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
 
 ## Deferred to later changes

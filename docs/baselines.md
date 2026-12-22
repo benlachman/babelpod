@@ -41,6 +41,29 @@ From `systemd-analyze` on Dec 21 2026 (boot of Nov 26):
 
 After every restart, audio capture stalls for 2.5–3.5 s in the first minute, and up to about 6.6 s of audio is skipped.
 
+## Firmware image root filesystem
+
+Measured in CI by `image/smoke-test.sh`: `df` "used" on the built image's root partition, loop-mounted read-only. Each image build's summary also lists the 40 largest directories (`du -x`, three levels) and packages (`dpkg-query` against the image's own dpkg status). 1 MiB = 1,048,576 bytes.
+
+| | Root used | Image build |
+|---|---|---|
+| Before trimming (master at `2aa771f`) | 779 MiB (817 MB) | [run 50835059120](https://github.com/benlachman/babelpod/actions/runs/50835059120) |
+| After trimming (PR #91) | 501 MiB (525 MB) | [run 50870669950](https://github.com/benlachman/babelpod/actions/runs/50870669950) at `2a98c39`, the last commit of PR #91 that changes the image; the commit after it changes only this line |
+
+The smoke test fails above **526 MiB** (552 MB, 5% above what PR #91 reached) (`root_used_limit_mib` at the top of `image/smoke-test.sh`). Raise it only in its own commit, with a line here saying what grew and why, and re-baseline it if `root_part_size` (`image/config/airspin.yaml`) changes, because `df` "used" includes filesystem overhead that scales with the partition. The design target is 600 MB, 572 MiB (`docs/firmware-image.md`).
+
+What PR #91 removed, so a tool missing later can be traced back here:
+
+- **Purged packages** (hook in `image/layer/airspin.yaml`): `rpi-eeprom` (bootloader EEPROM images and updater for the Pi 4 and 5; the Zero 2 W has no EEPROM, 60 MiB), `raspinfo`, `console-setup`, `keyboard-configuration`, `kbd`, `xkb-data`.
+- **Removed with them by autoremove**, because nothing else needed them: `console-setup-linux`, `device-tree-compiler`, `kms++-utils`, `libdrm-common`, `libdrm2`, `libdtovl0`, `libfdt1`, `libfmt10`, `libkms++0`, `libpci3`, `libusb-1.0-0`, `pci.ids`, `pciutils`, `python3-pycryptodome`, `raspi-utils`, `raspi-utils-dt`, `raspi-utils-eeprom`, `raspi-utils-otp` (these provide `dtoverlay`, `dtmerge`, `rpi-eeprom-config`, `rpi-otp-private-key` and similar), `usbutils` (`lsusb`).
+- **Kept on purpose:** `raspi-utils-core` (marked manual so autoremove leaves it, with its dependencies `libgpiolib0` and `libncurses6`). Its `vcgencmd get_throttled` reports undervoltage and throttling, the likeliest field fault on a Zero 2 W. It also brings `pinctrl`. The smoke test checks `vcgencmd` is on PATH. A shipped unit has no login, so `airspin-throttle-log.service` (root, sandboxed to `/dev/vcio`) logs `vcgencmd get_throttled` to the journal under the tag `airspin-throttle` at boot, and its timer repeats it hourly. The smoke test checks both are enabled; the QEMU boot test checks the service ran and logged. Under QEMU the mailbox returns no real value (the output is `get_throttled`), and a value from real hardware has not been observed yet. Surfacing it in the app is in `BACKLOG.md`.
+- **Removed by a second autoremove that does not count recommends or suggests** (nothing depends on them): `binutils`, `binutils-aarch64-linux-gnu`, `binutils-common`, `libbinutils`, `libctf-nobfd0`, `libctf0`, `libgprofng0`, `libsframe1`, `perl`, `libperl5.40`, `perl-modules-5.40`, `liblocale-gettext-perl`, `libgdbm-compat4t64`, `libgdbm6t64`, `make`. `perl-base` (essential) stays.
+- **Deleted paths:** `/usr/share/man/*`; `/usr/share/doc/**/changelog*` (copyright files stay); under `/opt/babelpod/node_modules`, every `*.ts`, `*.cts`, `*.mts` (TypeScript sources and type declarations) and `*.map` (source maps). These were about 44 MiB of file data but 109 MiB on disk (`node_modules` went from 167 to 58 MiB), because they are thousands of small matter.js files. The smoke test imports matter.js the way `lib/plugController.js` does to show it still loads.
+
+Checks against an undeclared dependency on something removed: the smoke test requires `dpkg --audit` to be clean; every perl script among the maintainer scripts and under `/usr/bin`, `/usr/sbin` and `/usr/lib` must compile (`perl -c`) with only `perl-base`; and no file there may name `loadkeys`, `setfont`, `dtoverlay`, `dtparam`, `dtmerge`, `lsusb`, `lspci` or `rpi-eeprom*`, unless it is in the commented allowlist at the top of `image/smoke-test.sh`. The QEMU boot test requires `systemctl --failed` to be empty and prints any journal warning naming the removed tools.
+
+What remains large, and why it stays: the Node binary (118 MiB, `/usr/local/bin/node`), matter.js (most of the 58 MiB of `node_modules`; it ships both CommonJS and ES module builds and BabelPod imports only the ES one, but nothing exercises a commissioning in CI, so the CommonJS copy stays), shared libraries (119 MiB), the kernel and its modules (36 MiB, plus 25 MiB in `/boot`), `raspi-firmware` (22 MiB), Python 3 (about 30 MiB; NetworkManager depends on netplan, which is Python), and `firmware-brcm80211` (the Zero 2 W's Wi-Fi firmware, kept whole).
+
 ## Not yet measured
 
 - **Power-on to first audio:** needs a timed reboot of the test Pi.

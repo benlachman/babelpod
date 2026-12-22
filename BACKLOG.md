@@ -17,6 +17,22 @@ BabelPod advertises itself with mdns-js 1.0.3, which looks unmaintained (1.0.3 i
 
 A replacement must pass, as a scripted test rather than by hand, the checks run manually for PR #85: start the server, rename it twice with `setConfig` `displayName`, and confirm with `dns-sd -L` (or `avahi-browse -rt`) that only the newest name resolves; and flip `authMode` with `setConfig` and confirm the `auth=` TXT value changes within a few seconds without a restart. It must also probe for conflicts on first publish and on rename.
 
+## Surface undervoltage and throttling in the app
+
+The firmware image logs `vcgencmd get_throttled` to the journal at boot and hourly (`airspin-throttle-log.service` and its timer, tag `airspin-throttle`), but a shipped unit has no login, so nobody sees it. Undervoltage from a weak USB supply is the likeliest field fault on a Pi Zero 2 W and shows up as dropouts. Read the flags in the server (from `/dev/vcio`, or `vcgencmd` outside the service sandbox), add them to `state` and the diagnostics bundle, and show a warning in the web UI and iOS app when bit 0 or 16 (undervoltage now / since boot) or 2 or 18 (throttled) is set. A real value has not been observed yet: QEMU's mailbox returns none.
+
+## Decide whether the image needs Bluetooth (Wi-Fi provisioning)
+
+The firmware image has the Zero 2 W's Bluetooth firmware but no bluez, so nothing uses the radio. Bluetooth input was removed; BLE could still be a way to provision Wi-Fi. Decide before the provisioning work starts.
+
+## Decide whether rsync belongs on the image
+
+rsync is in the firmware image although nothing on the unit uses it; its sample `lsh` script is allowlisted in `image/smoke-test.sh` because it needs full perl. Find which layer pulls it in and remove it if nothing needs it.
+
+## Log arecord/aplay xruns (overruns and underruns) so dropouts are visible in the journal
+
+Today a dropout leaves no trace in the journal, so a field report of skipping audio can't be told apart from a network problem.
+
 ## Test turntable plug commissioning from scratch (real hardware)
 
 In-app plug setup (`setupTurntablePlug`, PR #26) is deployed, but only the **boot-reconnect** path (`init`→`connect` to the already-commissioned plug) and the runtime-engagement of matter.js (commissioning begins, fails cleanly on a bad code) have been verified on hardware. A **full from-scratch commission via the in-app flow has not been exercised on a real plug** — doing so requires decommissioning the current plug (stop service, clear `.matter-storage/`, then commission a fresh plug in pairing mode through the web UI Settings form). Verify this end-to-end before relying on the in-app path to onboard a new plug.

@@ -6,11 +6,42 @@
 #        sudo image/smoke-test.sh --self-test    (checks the cleanup guard; needs no image)
 set -uo pipefail
 
+# Root filesystem budget in MiB used (df), 5% above the 501 MiB reached when it was
+# set, so the image can't grow unnoticed. Raising it is a deliberate change: do it in
+# its own commit and record what grew, and why, in docs/baselines.md. The design
+# target is 600 MB, 572 MiB (docs/firmware-image.md). Re-baseline it if root_part_size
+# in image/config/airspin.yaml changes: df "used" includes filesystem overhead that
+# scales with the partition.
+root_used_limit_mib=526
+
+# Files that need full perl or mention a tool this image removed (docs/baselines.md) but
+# are fine without it. Each line: a path in the image, then why. Anything else found fails.
+removed_tool_allowlist='
+/usr/sbin/alsa-info diagnostics script; runs lspci and lsusb only if they are installed
+/usr/lib/modules/*/dtb/overlays/README documentation of overlay parameters, not a call
+/usr/lib/ssl/misc/tsget.pl the OpenSSL sample timestamp client (needs Getopt::Std); nothing on the unit runs it
+/usr/lib/aarch64-linux-gnu/perl-base/Getopt/Long.pm perl-base itself; loads Pod::Usage only inside HelpMessage
+/usr/sbin/adduser loads Encode and I18N::Langinfo in eval; the check below runs it with perl-base only
+/usr/sbin/deluser same, plus File::Find for --remove-home only; the check below runs it with perl-base only
+/usr/share/perl5/Debconf/AutoSelect.pm loads Glib::Object::Introspection in a BEGIN eval and ignores the error
+/usr/share/perl5/Debconf/Log.pm loads Sys::Syslog only when debconf.conf sets Log; a check below says it does not
+/usr/share/perl5/Debconf/FrontEnd/Gnome.pm optional debconf frontend, chosen only by DEBIAN_FRONTEND; AutoSelect falls back
+/usr/share/perl5/Debconf/FrontEnd/Web.pm optional debconf frontend, as above (needs CGI, which full perl lacks too)
+/usr/share/perl5/Debconf/FrontEnd/Readline.pm optional debconf frontend, as above (needs Term::ReadLine from full perl)
+/usr/share/perl5/Debconf/Element/Gnome* widgets of the Gnome frontend above (need Gtk3, which full perl lacks too)
+/usr/share/perl5/Debconf/DbDriver/LDAP.pm optional debconf database, used only if debconf.conf names it (needs Net::LDAP)
+/usr/share/bug/linux-*/include-pci kernel reportbug hook (runs lspci); only reportbug runs it, and a check below says reportbug is absent
+/usr/share/bug/linux-*/include-usb kernel reportbug hook (runs lsusb); as above
+/usr/share/rsync/scripts/lsh the rsync sample local-shell script; needs full perl (use English) and nothing invokes it
+'
+
 # Everything cleanup() reads is set here, before the trap, so an early failure
 # can't make cleanup itself fail.
 scratch_directory=
 mount_point=
 boot_mount_point=
+overlay_store=
+overlay_root=
 loop_device=
 failures=0
 
@@ -36,17 +67,25 @@ remove_scratch_directory() {
 }
 
 # Unmounts in reverse order of mounting, checking each, then detaches the loop device
+# Fails the script (exit status 1) if anything stays mounted or the loop device stays attached.
 cleanup() {
-  local target
-  for target in "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
+  local target cleanup_failed=0
+  for target in "$overlay_root/dev" "$overlay_root" "$overlay_store" "$mount_point/dev" "$mount_point/mnt" "$boot_mount_point" "$mount_point"; do
     if [ "$target" != /dev ] && [ "$target" != /mnt ] && mountpoint -q "$target" 2>/dev/null; then
-      umount "$target" || echo "WARNING: could not unmount $target" >&2
+      if ! umount "$target"; then
+        echo "WARNING: could not unmount $target; what holds it:" >&2
+        findmnt -R "$target" >&2; fuser -vm "$target" >&2
+        sleep 2
+        umount "$target" || { echo "ERROR: $target is still mounted" >&2; cleanup_failed=1; }
+      fi
     fi
   done
   if [ -n "$loop_device" ]; then
-    losetup --detach "$loop_device" || echo "WARNING: could not detach $loop_device" >&2
+    losetup --detach "$loop_device" || { echo "ERROR: could not detach $loop_device" >&2; cleanup_failed=1; }
   fi
-  remove_scratch_directory
+  remove_scratch_directory || cleanup_failed=1
+  if [ "$cleanup_failed" -ne 0 ]; then exit 1; fi
+  echo "Cleanup: everything unmounted, loop device detached, scratch directory removed"
 }
 
 # Proof that the guard refuses to delete while something is mounted underneath.
@@ -107,10 +146,18 @@ mkdir "$mount_point"
 mount -o ro "${loop_device}p2" "$mount_point"
 mkdir "$boot_mount_point"
 mount -o ro "${loop_device}p1" "$boot_mount_point"
-echo "Root filesystem usage:"
-df -h "$mount_point" | tail -1
-du -sh "$mount_point" 2>/dev/null
+# Root size report. The summary renders it, so keep the listings inside a code block.
+root_used_mib=$(( $(df --output=used -k "$mount_point" | tail -1) / 1024 ))
+echo "Root filesystem used: ${root_used_mib} MiB of a ${root_used_limit_mib} MiB limit"
+echo '```'
+echo "Largest directories (MiB, du -x, three levels deep):"
+du -x -m -d 3 "$mount_point" 2>/dev/null | sort -rn | head -40 | sed "s|$mount_point||"
+echo
+echo "Largest packages (KiB installed, from the image's dpkg status):"
+dpkg-query --admindir="$mount_point/var/lib/dpkg" -Wf '${Installed-Size}\t${Package}\n' | sort -rn | head -40
+echo '```'
 
+check "root filesystem uses ${root_used_mib} MiB (limit ${root_used_limit_mib} MiB)" test "$root_used_mib" -le "$root_used_limit_mib"
 check "BabelPod is installed" test -f "$mount_point/opt/babelpod/index.js"
 check "BabelPod dependencies are installed" test -d "$mount_point/opt/babelpod/node_modules/express"
 check "node is 24.x" bash -c "chroot '$mount_point' /usr/local/bin/node --version | grep -q '^v24\.'"
@@ -127,6 +174,62 @@ done
 check "hostname is airspin" bash -c "[ \"\$(cat '$mount_point/etc/hostname')\" = airspin ]"
 check "airspin-hostname.service is enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-hostname.service)\" = enabled ]"
 check "first-boot scripts are executable" test -x "$mount_point/usr/local/sbin/airspin-set-hostname" -a -x "$mount_point/usr/local/sbin/airspin-seed-config"
+check "vcgencmd is on PATH (undervoltage diagnostics)" chroot "$mount_point" sh -c 'command -v vcgencmd'
+check "airspin-throttle-log.service and its timer are enabled" bash -c "[ \"\$(systemctl --root='$mount_point' is-enabled airspin-throttle-log.service airspin-throttle-log.timer | sort -u)\" = enabled ]"
+echo "Units that pull in bluetooth.target:"; grep -rl 'bluetooth\.target' "$mount_point"/etc/systemd "$mount_point"/usr/lib/systemd "$mount_point"/usr/lib/udev 2>/dev/null | sed "s|^$mount_point|  |"
+check "Node's licence is in /usr/share/doc/nodejs" test -s "$mount_point/usr/share/doc/nodejs/LICENSE"
+dpkg_audit=$(chroot "$mount_point" dpkg --audit 2>&1)
+check "dpkg --audit is clean${dpkg_audit:+: $dpkg_audit}" test -z "$dpkg_audit"
+
+# Undeclared uses of what docs/baselines.md removed: full perl, and the console, device-tree,
+# USB/PCI and EEPROM tools. Searches maintainer scripts and the files under /etc, /usr/bin,
+# /usr/sbin, /usr/lib, /usr/libexec and /usr/share (kernel postinst.d and initramfs hooks included).
+search_paths=("$mount_point"/etc "$mount_point"/usr/bin "$mount_point"/usr/sbin "$mount_point"/usr/lib "$mount_point"/usr/libexec "$mount_point"/usr/share)
+searched_files=$({ find "$mount_point/var/lib/dpkg/info" -regextype egrep -regex '.*\.(preinst|postinst|prerm|postrm|config)$'
+  find "${search_paths[@]}" -xdev -type f; })
+perl_scripts=$(echo "$searched_files" | xargs -d '\n' awk 'FNR == 1 && /^#!.*perl/ { print FILENAME } { nextfile }' 2>/dev/null)
+tool_mentions=$(echo "$searched_files" | xargs -d '\n' grep -IlwE 'loadkeys|setfont|dtoverlay|dtparam|dtmerge|lsusb|lspci|rpi-eeprom[a-z-]*' 2>/dev/null)
+# A perl script is fine if every module it uses or requires loads with perl-base alone.
+# (Not perl -c: that runs BEGIN blocks, and some of these scripts act at compile time.)
+perl_modules=$(for script in $perl_scripts; do
+  grep -hoE '^[[:space:]]*(use|require)[[:space:]]+[A-Z][A-Za-z0-9_:]*' "$script" | awk '$2 !~ /::$/ { print $2 }'; done | sort -u)
+# Some modules open /dev/null as they load: a private /dev with only that (the host's is never mounted).
+# The last line must be the sentinel, so a perl that dies or exits early fails the check.
+mount -t tmpfs -o mode=755 tmpfs "$mount_point/dev" && mknod -m 666 "$mount_point/dev/null" c 1 3
+# shellcheck disable=SC2016,SC2086 # perl code in single quotes; one argument per module
+module_check=$(chroot "$mount_point" /usr/bin/perl -e 'for (@ARGV) { (my $file = "$_.pm") =~ s{::}{/}g;
+  next if eval { require $file; 1 }; print "$_\n"; print STDERR "  $_: ", (split /\n/, $@)[0], "\n" }
+  print "all-modules-checked\n"' $perl_modules)
+umount "$mount_point/dev" || exit 1
+check "every perl module the scripts use was checked ($(echo "$perl_modules" | grep -c .))" test "$(echo "$module_check" | tail -n 1)" = all-modules-checked
+missing_modules=$(echo "$module_check" | grep -v '^all-modules-checked$')
+perl_failures=$(for module in $missing_modules; do
+  grep -lE "^[[:space:]]*(use|require)[[:space:]]+$module([^A-Za-z0-9_:]|\$)" $perl_scripts; done | sort -u)
+echo "Perl modules not in perl-base: ${missing_modules:-none}" | paste -sd' '
+echo "Perl scripts ($(echo "$perl_scripts" | grep -c .)):"; echo "${perl_scripts:-none}" | sed "s|^$mount_point|  |"
+echo "Of those, using a module perl-base lacks:"; echo "${perl_failures:-none}" | sed "s|^$mount_point|  |"
+echo "Files naming a removed tool:"; echo "${tool_mentions:-none}" | sed "s|^$mount_point|  |"
+unexplained=$(printf '%s\n' $perl_failures $tool_mentions | sed "s|^$mount_point||" | sort -u | while read -r path; do
+  allowed=no
+  while read -r pattern _; do
+    # shellcheck disable=SC2053 # the allowlist holds glob patterns
+    [ -n "$pattern" ] && [[ $path == $pattern ]] && allowed=yes
+  done <<< "$removed_tool_allowlist"
+  [ -n "$path" ] && [ "$allowed" = no ] && echo "$path"; done | paste -sd' ')
+# Proof for the adduser and deluser entries: run both, with perl-base only, on a writable
+# overlay of the image (the image itself stays read-only and unchanged).
+overlay_store=$scratch_directory/overlay-store
+overlay_root=$scratch_directory/overlay-root
+mkdir "$overlay_store" "$overlay_root"
+mount -t tmpfs tmpfs "$overlay_store" && mkdir "$overlay_store/upper" "$overlay_store/work"
+mount -t overlay overlay -o "lowerdir=$mount_point,upperdir=$overlay_store/upper,workdir=$overlay_store/work" "$overlay_root"
+mount -t tmpfs -o mode=755 tmpfs "$overlay_root/dev" && mknod -m 666 "$overlay_root/dev/null" c 1 3
+check "adduser --system and deluser work with perl-base alone" chroot "$overlay_root" sh -c \
+  'adduser --system --no-create-home --quiet smoke-test-user && id smoke-test-user && deluser --quiet smoke-test-user && ! id smoke-test-user'
+umount "$overlay_root/dev" "$overlay_root" "$overlay_store" || exit 1
+check "reportbug is not installed (the kernel's bug hooks need lspci and lsusb)" bash -c "! chroot '$mount_point' dpkg-query -W reportbug"
+check "debconf.conf sets no Log option (Debconf::Log would need Sys::Syslog)" bash -c "! grep -qiE '^[[:space:]]*Log:' '$mount_point/etc/debconf.conf'"
+check "no unexplained perl script or use of a removed tool${unexplained:+: $unexplained}" test -z "$unexplained"
 check "no SSH server installed" test ! -e "$mount_point/usr/sbin/sshd"
 check "no gcc" bash -c "! ls '$mount_point'/usr/bin/gcc* '$mount_point'/usr/bin/*-gcc* 2>/dev/null | grep -q ."
 check "no g++" bash -c "! ls '$mount_point'/usr/bin/g++* '$mount_point'/usr/bin/*-g++* 2>/dev/null | grep -q ."
@@ -147,6 +250,8 @@ check "babelpod.service sets BABEL_REBOOT_COMMAND empty (reboot off)" grep -q '^
 # directory and its files are root-owned with no group/world write, and the service user is neither root nor in root's group.
 check "babelpod is not in the root group" bash -c "! chroot '$mount_point' id -nG babelpod | tr ' ' '\n' | grep -qx root"
 check "the babelpod user can load the app and airtunes2" chroot "$mount_point" runuser -u babelpod -- /usr/local/bin/node -e "require('/opt/babelpod/node_modules/airtunes2')"
+# The same imports as lib/plugController.js: matter.js still loads after the node_modules trim
+check "the babelpod user can import matter.js" chroot "$mount_point" runuser -u babelpod -- sh -c "cd /opt/babelpod && /usr/local/bin/node --input-type=module -e \"await import('@matter/main'); await import('@matter/main/clusters'); await import('@matter/main/types'); await import('@project-chip/matter.js'); await import('@project-chip/matter.js/device')\""
 check "the babelpod user can read index.js" chroot "$mount_point" runuser -u babelpod -- test -r /opt/babelpod/index.js
 check "babelpod user exists" grep -q '^babelpod:' "$mount_point/etc/passwd"
 check "firmware version is recorded" test -s "$mount_point/etc/airspin-version"

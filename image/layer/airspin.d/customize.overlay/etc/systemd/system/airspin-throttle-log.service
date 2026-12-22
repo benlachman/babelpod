@@ -1,0 +1,42 @@
+# Logs the Pi's undervoltage and throttling flags to the journal (tag airspin-throttle),
+# at boot and hourly from airspin-throttle-log.timer. throttled=0x0 is healthy; bit 0 is
+# undervoltage now and bit 16 undervoltage since boot. The unit has no login, so this is
+# how a field fault shows up. It needs only the VideoCore mailbox, /dev/vcio.
+[Unit]
+Description=Log the Pi's undervoltage and throttling flags
+
+[Service]
+Type=oneshot
+# A hung mailbox call must not hold up multi-user.target
+TimeoutStartSec=10s
+ExecStart=/usr/bin/vcgencmd get_throttled
+SyslogIdentifier=airspin-throttle
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+DevicePolicy=closed
+DeviceAllow=/dev/vcio rw
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
