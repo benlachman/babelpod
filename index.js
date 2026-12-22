@@ -351,7 +351,9 @@ if (!configHadDisplayName) {
 // =======================
 // 3) Global AirTunes & local processes
 // =======================
-const airtunes = new AirTunes();
+// Speakers see the same sender after every restart. Takes effect from
+// node_airtunes2 2.4.9-babelpod.6; earlier releases ignore it.
+const airtunes = new AirTunes({ senderId: unitId });
 let activeLocalOutputs = [];
 let activeAirPlayDevices = []; // Track active AirPlay devices for volume control
 // Apply better addresses that were held back while a receiver was streaming
