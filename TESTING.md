@@ -172,12 +172,18 @@ CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay
 **Log:** keep this open. The fork writes these lines straight to the console, so `LOG_LEVEL` does not hide them:
 
 ```bash
-journalctl -u babelpod -f -o cat | grep -E "Receiving request|[Ee]vent ?(channel|socket)|AirPlay (2|RAOP) session|receiver dropped"
+journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|AirPlay (2|RAOP) session|receiver dropped"
 ```
 
-- [ ] **Event channel (HomePods, Apple TV):** none of these appear: `Event channel error from <ip>:` (a frame could not be decrypted; the channel is then closed), `Skipping the event channel for <ip>:` or `eventsocket.error`. Their absence does not prove that a request arrived and was answered: the fork logs `event channel request: <request line>` only with its `debug` option, which BabelPod does not set (see `BACKLOG.md`). To see it, add `debug: true` to the `airtunes.add()` options in `index.js` on the spare Pi. That logs full responses, so do not share the log.
+**Before you stop or restart BabelPod, deselect every speaker** and wait for its `closed` line. BabelPod exits without closing AirPlay sessions, so otherwise the count is lost (see `BACKLOG.md`).
+
+- [ ] **Event channel (HomePods, Apple TV):** each session logs these lines:
+  - `Event channel to <host>:<port> connected`
+  - `Event channel to <host>:<port> answered its first request`, only if the speaker sent one.
+  - `Event channel to <host>:<port> closed, requests answered: <count>` when the session ends. Write the count down. `0` means the speaker never asked, so that session says nothing about our answers; at least one session per receiver type should show more than 0.
+  - Fail if any of these appear: `Event channel error from <host>:` (a frame could not be decrypted), `closed without connecting`, `Skipping the event channel for <host>:`, or `eventsocket.error` while the speaker is still playing.
 - [ ] **Drop-outs (HomePods, Apple TV):** play for 60 minutes. During the hour change the volume several times, and add and remove a second speaker. There is no `AirPlay receiver dropped:` line and no "disconnected" message in the app. Watch the first two minutes on the Apple TV: a forum report (not confirmed by us) says it can send an event-channel request about a minute in and end the session about 30 s later if nobody answers.
-- [ ] **Handshake answers (every receiver):** `Receiving request: <ip> <METHOD>` shows each request the receiver answered. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection, while connecting (`SETPEERS` and `FLUSH` over AirPlay 2 only). To repeat them, deselect the speaker and select it again; changing the volume or the input does not send them. The status code is not in that line: a refusal of `SETUP` or `RECORD` shows its code in the app message, but an odd answer to `SETPEERS` or `FLUSH` is ignored silently in the fork's mode 0, which BabelPod's sessions use (see `BACKLOG.md`). Pass: every receiver that played before still plays.
+- [ ] **Handshake answers (every receiver):** `Handshake reply from <host>: <REQUEST> got <code> (mode <n>): <action>` appears for each unsuccessful answer while connecting. Record every one. No line means every answer was a success. `ignored` is expected to be harmless: BabelPod's sessions use the fork's mode 0, which carries on after an odd answer to `SETPEERS` or `FLUSH`. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection (`SETPEERS` and `FLUSH` over AirPlay 2 only); to repeat them, deselect the speaker and select it again. Changing the volume or the input does not send them. Pass: every receiver that played before still plays.
 - [ ] **Refusals (HomePod or Apple TV):** in the Home app, under Speakers & TV Access, try each setting, then select the speaker. It is deselected each time, with this message:
   - "Only People Sharing This Home": `<Speaker> is set to 'Only People Sharing This Home', which AirSpin can't join. …` That text needs `acl=1` in the speaker's TXT record and a password-type refusal. If the speaker refuses with another code, the message is `<Speaker> refused the connection (code <n>).`; note the code.
   - "Require Password": `<Speaker> needs a code or password to accept AirPlay from AirSpin. …`
