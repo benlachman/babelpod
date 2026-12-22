@@ -24,7 +24,7 @@ The AirPlay 2 handshake opens IPv4 UDP sockets on the session's local address, w
 
 `shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
 
-**First, in the fork:** `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). Fix that, or stop each active device by its key.
+**First, in the fork:** `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). Fix: `delete this.devices[key]` in `stop()`, and skip empty entries.
 
 ## Tell clients when pairing works without a shell (with the button)
 
@@ -47,6 +47,10 @@ In `required` mode the pairing window opens only with `SIGUSR2`, which needs a s
 - **"Failed to save settings"** and **"Input gain could not be saved."** are sent to every client, not only the one whose change failed, so other clients show an error for something they did not do.
 
 Add an optional `code` (a stable string) to `serverError`, keeping `message` for display, and list the codes in `API.md`. Send a failure caused by one client's request to that client only, unless others need to know.
+
+## node_airtunes2 fork: `add()` with an impossible port is an uncaught exception
+
+`airtunes.add(host, { port: 70000 })` throws from `net.connect` outside any `try`, because `startHandshake` is called after it in `lib/device_airtunes.js`. BabelPod cannot trigger it today: its ports come from mDNS SRV records, which are 16 bits. Refuse a port outside 1-65535 like any other failed connection, before anything else can supply one.
 
 ## Decide what an uncaught exception should do
 
