@@ -100,3 +100,7 @@ Should be gated by a toggle in settings (off by default). Requires the server to
 ## iOS App: Error History
 
 Server errors and status messages are shown as transient toasts. There is no persistent error log in the app — once dismissed, messages are gone. Consider adding an error history view for debugging.
+
+## Image seeds `autoOffIdleEnabled` true while the server default is false: record why, or align them
+
+`airspin-seed-config` writes `"autoOffIdleEnabled": true` into a new image's `/data/babelpod.config.json`, but the server default (`index.js`) and a git install are off, so the two differ. Record the reason for the difference in `docs/firmware-image.md` and `DECISIONS.md`, or make them the same.

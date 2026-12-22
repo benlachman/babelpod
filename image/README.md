@@ -94,18 +94,30 @@ What QEMU can't prove. The image has no login, so most checks read the card afte
 
 Limits of the automated checks behind this table: the smoke test's perl check is static (it sees only top-of-line `use` and `require`, not modules loaded by string `eval` or computed names), and `airspin-throttle-log.service` has run only under QEMU, so no real `throttled=` value has ever been observed.
 
+## What an image cannot do yet, and how it differs from a git install
+
+- **No login:** no SSH (`ssh.service`, `ssh.socket` and `sshd.service` are masked), the `pi` account is locked with shell `nologin` and no sudo, and `serial-getty@` is masked. Read logs by mounting the SD card and running `journalctl -D` (see the first-boot checklist below).
+- **Updates only by reflashing:** there is no git or npm in the image and the apt timers are masked. A/B updates and RAUC are not implemented.
+- **No host reboot from the app:** `BABEL_REBOOT_COMMAND` is empty, so `canRebootHost` is absent from `state` and the web UI hides the button.
+- **Wi-Fi by file only:** write a NetworkManager `.nmconnection` file onto the card. There is no SoftAP, captive portal or button provisioning yet, and the regulatory domain is fixed to US.
+- **Sandboxed service:** BabelPod runs as the user `babelpod` with only the ALSA devices, only `/data` writable and no capabilities. A git install runs unsandboxed.
+- **No Bluetooth stack:** bluez is not installed.
+- **Auth off:** `authMode` ships as `off`, as the server default does.
+- **Idle auto-off on:** `airspin-seed-config` seeds `autoOffIdleEnabled: true` into a new `/data/babelpod.config.json`; on a git install it defaults to off.
+- **Fewer system tools:** `rpi-eeprom`, the rest of `raspi-utils`, perl, binutils, `make`, man pages and console keyboard and font setup are removed to save space; `docs/baselines.md` has the full list.
+
 ## Known gaps in this slice
 
 - **Native addon:** the airtunes2 release tarball only has a prebuilt addon for Node 20, so the image build compiles it with `node-gyp` (that is why `g++`, `make` and `python3` are installed temporarily). Node 24's headers need C++20 while the fork's `binding.gyp` pins C++17, so the install script patches it in the installed copy. npm 11 also gates dependency install scripts and cannot approve a tarball-URL package, so the script runs airtunes2's install script explicitly. Both go away once the fork ships a Node 24 release (F2 item 2).
 - **Lockfile:** dependencies are installed with `npm ci --omit=dev` from `package-lock.json`, which records an `integrity` hash for the airtunes2 tarball.
 - `bluetooth.target` is reached at boot even though nothing uses Bluetooth. The boot test prints the journal lines: the kernel's `hci_uart_bcm` driver binds the Zero 2 W's Bluetooth UART (from the device tree) and registers `hci0`, and `Reached target bluetooth.target` follows. systemd's `/usr/lib/udev/rules.d/99-systemd.rules`, the only file in the image that names the target (the smoke test prints it), pulls the target in for a Bluetooth device. Under QEMU `hci0` then logs `command 0xfc18 tx timeout` and `Failed to set baudrate`, because the emulated UART has no Bluetooth chip behind it. No bluez is installed, so no `bluetoothd` runs.
-- Bluetooth is not installed (the design removes Bluetooth input), so `bluetoothctl` is absent and BabelPod logs that Bluetooth support is unavailable.
+- Bluetooth is not installed, so `bluetoothctl` is absent. BabelPod itself no longer has Bluetooth input (removed in PR #46); a saved default input that is a `bluealsa:` id from before then is not found, and at startup it logs `Default input <id> is not available (Bluetooth input has been removed)` and uses the first available input instead.
 
 ## Deferred to later changes
 
 - `/data` as its own partition, `rootA`/`rootB` A/B layout and `tryboot`, read-only root with tmpfs overlays, journal in `/data`.
 - First-boot Wi-Fi setup network, captive portal and provisioning API.
-- Client tokens and `authMode: required`.
+- Turning auth on: the server side (client tokens, pairing, `authMode`) is merged, but the image ships with `authMode` off. Still missing is what lets a box in `required` mode be paired without a shell: the box button and the provisioning token (`docs/firmware-image.md`).
 - Diagnostics bundle, ADC device-tree overlay, status LED and button GPIO config, removing `vc4-kms-v3d` / CMA reservation (check `config.txt` in the built image).
 - Signed update bundles (RAUC) and release signing.
 - The on-hardware timing rig.
