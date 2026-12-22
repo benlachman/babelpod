@@ -12,7 +12,14 @@ Whether the fork's event-channel HKDF info strings and framing match a real Home
 
 In `required` mode the pairing window opens only with `SIGUSR2`, which needs a shell. A client cannot tell whether its user could ever pair a second device, so the iOS app hides its "Require pairing" switch. When the box's button is implemented, add `hasPairingButton: true` to `state`: present only when a button is configured and working, absent otherwise, like `canRebootHost`. Additive, documented in `API.md` in the same PR. Another way of opening the window (approval from a paired phone, for example) gets its own field.
 
-Decide in the same PR whether the server should refuse `setConfig` `authMode: "required"` when no such way exists and there is no shell, as on the firmware image: hiding the switch in the app does not stop another paired client from sending it.
+**Recovery today, when `required` is on and the only paired device is lost:**
+
+- Git install, with a shell: open the window with `SIGUSR2`, or stop the service and set `authMode` to `"off"` (`API.md` § "Recovering from a lockout").
+- Firmware image: none a household could use. Only reflashing, or editing `/data/babelpod.config.json` on the SD card in another machine, which is untested.
+
+**Required of the button work:** the image gets a recovery path a household can use. The planned button (`docs/firmware-image.md` § "Button and LED") covers it if a short press opens the pairing window and the 10-second hold (factory reset) clears the paired clients and returns `authMode` to `"off"`; test both on hardware.
+
+**Proposed, not decided or built:** until then the server refuses `setConfig` `authMode: "required"` on a unit with neither a button nor a shell, with a rejection message that says why. An image that a household can lock itself out of must not ship, and hiding the switch in the app does not stop another paired client from sending it. The server cannot detect a missing shell, so the image has to say so, for example with an environment variable in its unit file, as `BABEL_REBOOT_COMMAND` does for reboot.
 
 ## Machine-readable error codes
 
