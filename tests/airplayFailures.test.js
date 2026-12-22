@@ -99,6 +99,13 @@ describe('airplayFailureMessage', () => {
       .toBe('Kitchen refused the connection (code 500).');
   });
 
+  test('leaves the code out when a refusal has none', () => {
+    for (const detail of [undefined, null, 'no code', NaN]) {
+      expect(airplayFailureMessage('Kitchen - AirPlay', 'refused', [], detail))
+        .toBe('Kitchen refused the connection.');
+    }
+  });
+
   test("explains that 'Only People Sharing This Home' cannot be joined", () => {
     for (const status of ['need_password', 'pair_failed', 'auth_required']) {
       expect(airplayFailureMessage('Kitchen - AirPlay', status, ['acl=1']))

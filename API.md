@@ -153,7 +153,7 @@ Error message from the server.
 
 - Needs a code or password (`need_password`, or `auth_required` after a 401/403/470): `"<Speaker> needs a code or password to accept AirPlay from AirSpin. In the Home app, set Speakers & TV Access to 'Everyone' or 'Anyone on the Same Network', or remove the password."`
 - Pairing rejected (`pair_failed`, cause unknown): `"<Speaker> didn't accept AirSpin's pairing. Check Speakers & TV Access in the Home app."`
-- Any other refusal during setup (`refused`, with the response code): `"<Speaker> refused the connection (code 500)."`
+- Any other refusal during setup (`refused`, with the response code): `"<Speaker> refused the connection (code 500)."` Without a code, when the receiver's setup reply could not be used: `"<Speaker> refused the connection."`
 - Receivers advertising `acl=1` in their TXT record, for any of the pairing failures above: `"<Speaker> is set to 'Only People Sharing This Home', which AirSpin can't join. In the Home app, set Speakers & TV Access to 'Everyone' or 'Anyone on the Same Network'."`
 
 **Speaker names in these messages** are cleaned because they come off the network: control characters and format characters (bidirectional overrides, zero-width spaces, the byte order mark) are removed, then the name is capped at 64 graphemes, so an emoji, flag or accented letter is never cut in half. The zero-width joiner and non-joiner are kept, since emoji sequences and Persian and Indic names need them. The tag characters of England, Scotland and Wales flags are format characters, so those flags arrive as a plain black flag.
