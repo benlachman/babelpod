@@ -1457,6 +1457,7 @@ else advertiseService();
 // =======================
 // Start the session to one receiver of an output.
 function startAirplayDevice(ud, device) {
+  if (shuttingDown) return; // a restart timer can still fire while sessions close
   try {
     const deviceKey = `${device.host}:${device.port}`;
     const airplay2 = config.airplay2Enabled !== false && airplaySupportsTransientPairing(device.txt);
@@ -2014,8 +2015,13 @@ process.on('unhandledRejection', (reason, promise) => {
   io.emit('serverError', { message: 'Server encountered an unexpected error' });
 });
 
-// Graceful shutdown
+// Graceful shutdown. Stopping an AirPlay session never waits for the receiver;
+// the wait only lets our own sockets send their last data and close.
+const AIRPLAY_CLOSE_MILLISECONDS = 500;
+let shuttingDown = false;
 function shutdownGracefully() {
+  if (shuttingDown) process.exit(0); // a second signal does not wait
+  shuttingDown = true;
   console.log("\nShutting down gracefully...");
   inputGainSave.flush();
   try {
@@ -2023,15 +2029,31 @@ function shutdownGracefully() {
   } catch (error) {
     console.error("Error saving paired clients:", error.message);
   }
+  // What is stopped here must not be reported as failed while sessions close:
+  // an arecord exit that still counts would exit with status 1
+  inputGeneration++;
   cleanupCurrentInput();
-  activeLocalOutputs.forEach(o => {
+  const localOutputs = activeLocalOutputs;
+  activeLocalOutputs = [];
+  localOutputs.forEach(o => {
     try {
       o.process.kill();
     } catch (e) {
       console.error("Error killing local output:", e);
     }
   });
-  process.exit(0);
+  const airplayDeviceKeys = activeAirPlayDevices;
+  activeAirPlayDevices = [];
+  if (airplayDeviceKeys.length === 0) process.exit(0);
+  setTimeout(() => process.exit(0), AIRPLAY_CLOSE_MILLISECONDS);
+  airplayDeviceKeys.forEach(deviceKey => {
+    try {
+      stopAirplayDeviceAndForget(deviceKey);
+    } catch (e) {
+      console.error(`Error stopping AirPlay device ${deviceKey}:`, e);
+    }
+  });
+  io.close(); // no client can select an output any more
 }
 
 process.on('SIGINT', shutdownGracefully);

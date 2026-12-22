@@ -115,7 +115,7 @@ BabelPod now includes comprehensive error handling to prevent crashes and provid
 - **UI Error Messages**: The web interface displays error and status messages so you can see what's happening without checking server logs.
 - **Process Error Handling**: The server won't crash if `arecord` or `aplay` processes fail - errors are logged and reported to the UI.
 - **Network Resilience**: AirPlay connection errors and mDNS issues are handled gracefully.
-- **Graceful Shutdown**: Clean shutdown on Ctrl+C (SIGINT) or SIGTERM properly stops all audio processes.
+- **Graceful Shutdown**: Clean shutdown on Ctrl+C (SIGINT) or SIGTERM stops all audio processes and closes AirPlay sessions (waiting at most half a second; a second signal exits at once).
 
 ### Running as a System Service
 

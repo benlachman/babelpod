@@ -183,7 +183,7 @@ scp airtunes2-2.4.9-babelpod.6.tgz <spare-pi>:
 
 After that date, run the fork's `prebuilt.yml` workflow again on the same commit (it needs a branch at that commit) and use the new run's artifact and checksums; they can differ.
 
-**2. Install it** on the spare Pi, with Node 20 as on the owner's Pi, in a BabelPod checkout of current `master`:
+**2. Install it** on the spare Pi, with Node 20 as on the owner's Pi, in a BabelPod checkout of current `master`. It must include "Close AirPlay sessions on shutdown" (`grep -c AIRPLAY_CLOSE_MILLISECONDS index.js` prints 2), or stopping BabelPod loses the counts below:
 
 ```bash
 npm ci --omit=dev
@@ -203,7 +203,7 @@ If the addon does not load, npm skipped the package's install script (npm 11 doe
 journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake reply|RTSP (cleanup )?error|port issues|UDP socket error|Receiver .* asked for|malformed packet|Refusing|sync packets|AirPlay (2|RAOP) session|receiver dropped"
 ```
 
-**Before you stop or restart BabelPod, deselect every speaker** and wait for its `closed` line. BabelPod exits without closing AirPlay sessions, so otherwise the count is lost (see `BACKLOG.md`).
+**Stopping or restarting BabelPod** closes its AirPlay sessions first, for up to half a second, and each one still logs its `closed` and `asked for` lines. If either is missing after `Shutting down gracefully...`, record it. A crash still loses them.
 
 - [ ] **Event channel (HomePods, Apple TV):** each session logs these lines:
   - `Event channel to <host>:<port> connected`
@@ -214,7 +214,8 @@ journalctl -u babelpod -f -o cat | grep -E "[Ee]vent ?(channel|socket)|Handshake
 - [ ] **Drop-outs (HomePods, Apple TV):** play for 60 minutes. During the hour change the volume several times, and add and remove a second speaker. There is no `AirPlay receiver dropped:` line and no "disconnected" message in the app. Watch the first two minutes on the Apple TV: a forum report (not confirmed by us) says it can send an event-channel request about a minute in and end the session about 30 s later if nobody answers.
 - [ ] **Handshake answers (every receiver):** `Handshake reply from <host>: <REQUEST> got <code> (mode <n>): <action>` appears for each unsuccessful answer while connecting. Record every one. No line means every answer was a success. `ignored` is expected to be harmless: BabelPod's sessions use the fork's mode 0, which carries on after an odd answer to `SETPEERS` or `FLUSH`. `RECORD`, `SETPEERS` and `FLUSH` are sent once per connection (`SETPEERS` and `FLUSH` over AirPlay 2 only); to repeat them, deselect the speaker and select it again. Changing the volume or the input does not send them. Pass: every receiver that played before still plays.
 - [ ] **Ports (every receiver):** no `Refusing <host>: the SETUP response had no valid audio port` and no `Not sending sync packets to <host>: the SETUP response had no valid control port`. If a speaker that played before is refused, that is a fail. If the second line appears, the speaker should still play: record it, and whether it stays in time with the others.
-- [ ] **Same sender after a restart (HomePods, Apple TV):** with a speaker playing, run `sudo systemctl restart babelpod`, then select the speaker again. It plays without asking for permission again, and the Home app and the speaker show one AirSpin session, not a second or a stuck one. Do this once with the speaker deselected first and once without. The second way loses that session's counts, so do it last.
+- [ ] **Same sender after a restart (HomePods, Apple TV):** with a speaker playing, run `sudo systemctl restart babelpod`, then select the speaker again (BabelPod does not reselect it). It plays without asking for permission again, and the Home app and the speaker show one AirSpin session, not a second or a stuck one. Do this once with the speaker still selected and once after deselecting it.
+- [ ] **Free for another sender (HomePods, Apple TV):** deselect a playing speaker and play to it from an iPhone right away. Record how long until it plays, and whether the Home app still shows AirSpin on it. Do the same after `sudo systemctl stop babelpod`. There is no threshold: the fork ends these sessions with a message the speaker cannot read (see `BACKLOG.md`), and this shows whether speakers mind.
 - [ ] **Connecting under load:** select every speaker at once, three times, deselecting all of them in between. Each one plays every time, and none of these appear: `port issues`, `Ending the session with <host>: UDP socket error <code>`, `RTSP cleanup error from <host>:`.
 - [ ] **Resend requests (every receiver):** `Receiver <host> asked for <count> packets to be resent, in <requests> requests` appears when a session that played ends, also when the count is 0. Record both numbers and how long it played; there is no threshold yet. Nothing is resent today, and one request counts for at most 100 packets. The numbers decide the resend item in `BACKLOG.md`.
 - [ ] **Malformed packets:** `Dropped a malformed packet on the <socket> socket: <count> bytes` or `<count> more malformed packets dropped` from a real speaker means the fork rejects something it should accept. Record the socket and size.
