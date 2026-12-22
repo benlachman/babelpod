@@ -100,8 +100,10 @@ describe('airplayFailureMessage', () => {
   });
 
   test('leaves the code out when a refusal has none', () => {
-    expect(airplayFailureMessage('Kitchen - AirPlay', 'refused', []))
-      .toBe('Kitchen refused the connection.');
+    for (const detail of [undefined, null, 'no code', NaN]) {
+      expect(airplayFailureMessage('Kitchen - AirPlay', 'refused', [], detail))
+        .toBe('Kitchen refused the connection.');
+    }
   });
 
   test("explains that 'Only People Sharing This Home' cannot be joined", () => {
