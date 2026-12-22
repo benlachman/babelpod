@@ -169,6 +169,8 @@ CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay
 
 **Build under test:** node_airtunes2 commit `53f230c0e8b607afb83b6c3c2d82fde6b39b17f4` (branch `babelpod`), packed by [this run](https://github.com/benlachman/node_airtunes2/actions/runs/51165338252). That is the commit to tag. Record it with the results; if the fork changes afterwards, repeat the soak on the new commit. Nothing is released or tagged by this.
 
+**Steps 1 and 2 have not been run end to end.** The install was tried in a scratch checkout on macOS, and CI installed the package on arm64 Debian, but nobody has downloaded this artifact or installed it on a Pi. If either step fails, stop and report it.
+
 **1. Get the package**, on a computer signed in to `gh` with access to the fork. The download is available until **2027-03-22**:
 
 ```bash
