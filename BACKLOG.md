@@ -8,6 +8,18 @@ Whether the fork's event-channel HKDF info strings and framing match a real Home
 
 The speaker soak (`TESTING.md`) cannot see two things in the journal. The fork logs `event channel request: …` only with its `debug` option, which also dumps full responses. `Receiving request: <ip> <METHOD>` never includes the status code, so an odd answer to `SETPEERS` or `FLUSH`, which mode 0 ignores, leaves no trace. Log one line for each event-channel request answered, and the code of any non-2xx answer, without `debug`.
 
+## Decide what an uncaught exception should do
+
+Any uncaught exception ends the whole server (`process.on('uncaughtException')` in `index.js` exits with status 1 and systemd restarts it after 5 s). So a bug on one speaker's path in `node_airtunes2` stops every output, and if that speaker is a default output it can happen again after each restart. This is a design decision; nothing has been changed yet. Options:
+
+1. **Keep exiting** and fix each path that can throw in the fork. Simple, and a process in an unknown state never keeps running, but the next unknown bug still stops everything.
+2. **Contain errors at the library boundary:** wrap the calls into `airtunes`, and the library's own timer and socket callbacks, so an error ends only that speaker. Most of the work is in the fork.
+3. **Exit, but remember the speaker:** record which speaker was connecting or playing, and after a restart skip it as a default until the user selects it. This stops the restart loop, not the interruption.
+4. **Run AirPlay in its own process:** a crash there leaves local outputs, the web UI and the turntable control running. The strongest isolation, but it costs memory (about 40 MB for a second Node process, an estimate) on a 512 MB Pi, and audio has to cross processes.
+5. **Catch and carry on:** Node's documentation advises against it, because the process may be left in an inconsistent state.
+
+Suggested: 2 for the paths found so far, plus 3 for the ones not found yet.
+
 ## Replace mdns-js for the `_babelpod._tcp` advertisement
 
 BabelPod advertises itself with mdns-js 1.0.3, which looks unmaintained (1.0.3 is the last release) and has bugs we now work around (AirPlay discovery uses dnssd2 and is not affected):
