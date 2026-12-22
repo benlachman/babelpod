@@ -165,9 +165,33 @@ Stop the service before editing either file. On shutdown the server writes any p
 
 ### Speaker soak before the `v2.4.9-babelpod.6` tag (real receivers)
 
-CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it with the fork's `babelpod` branch installed on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
+CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead.
 
-**On hold until the fork's receiver-port PR has merged:** the soak must run on the exact fork commit that will be tagged. Record the fork commit SHA installed on the spare Pi with the results; if the fork changes afterwards, the soak has to be repeated on the new commit.
+**Build under test:** node_airtunes2 commit `53f230c0e8b607afb83b6c3c2d82fde6b39b17f4` (branch `babelpod`), packed by [this run](https://github.com/benlachman/node_airtunes2/actions/runs/51165338252). That is the commit to tag. Record it with the results; if the fork changes afterwards, repeat the soak on the new commit. Nothing is released or tagged by this.
+
+**1. Get the package**, on a computer signed in to `gh` with access to the fork. The download is available until **2027-03-22**:
+
+```bash
+gh api repos/benlachman/node_airtunes2/actions/artifacts/17590929634/zip > airtunes2-soak.zip
+shasum -a 256 airtunes2-soak.zip   # 6a25dfe8b1561f4f6ce8badb02c0f723dbebf2d212b9f1c4c80b3256318ceb14
+unzip airtunes2-soak.zip
+shasum airtunes2-2.4.9-babelpod.6.tgz   # 133c5f89afb172ea5bc451c0fda24bd481f393d3
+scp airtunes2-2.4.9-babelpod.6.tgz <spare-pi>:
+```
+
+After that date, run the fork's `prebuilt.yml` workflow again on the same commit (it needs a branch at that commit) and use the new run's artifact and checksums; they can differ.
+
+**2. Install it** on the spare Pi, with Node 20 as on the owner's Pi, in a BabelPod checkout of current `master`:
+
+```bash
+npm ci --omit=dev
+npm install --no-save --omit=dev ~/airtunes2-2.4.9-babelpod.6.tgz
+grep '"version"' node_modules/airtunes2/package.json   # 2.4.9-babelpod.6
+node -e "require('airtunes2/build/Release/airtunes.node'); console.log('addon loads')"
+sudo systemctl restart babelpod
+```
+
+If the addon does not load, npm skipped the package's install script (npm 11 does that by default): run `(cd node_modules/airtunes2 && node scripts/install.js)` and check again. `npm ci` later puts the pinned release back.
 
 **Receivers:** a single HomePod, a HomePod stereo pair, two speakers at once, an Apple TV and shairport-sync. Record each one's model and software version.
 

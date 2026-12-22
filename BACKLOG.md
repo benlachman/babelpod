@@ -2,7 +2,7 @@
 
 ## Soak test the AirPlay 2 event channel on real HomePods before the v2.4.9-babelpod.6 tag
 
-Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag". It runs on the fork commit that will be tagged, so it waits for the fork's receiver-port PR; record that commit's SHA with the results.
+Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag". The commit to test, and to tag, is node_airtunes2 `53f230c`; the checklist has the package and how to install it. The fork is frozen until the soak is done.
 
 ## node_airtunes2 fork: answer requests to resend lost audio packets
 
@@ -51,6 +51,11 @@ Add an optional `code` (a stable string) to `serverError`, keeping `message` for
 ## node_airtunes2 fork: `add()` with an impossible port is an uncaught exception
 
 `airtunes.add(host, { port: 70000 })` throws from `net.connect` outside any `try`, because `startHandshake` is called after it in `lib/device_airtunes.js`. BabelPod cannot trigger it today: its ports come from mDNS SRV records, which are 16 bits. Refuse a port outside 1-65535 like any other failed connection, before anything else can supply one.
+
+## node_airtunes2 fork: two small gaps in how a session ends
+
+- `RTSP cleanup error from <host>: <reason>` gives only the error's type unless `debug` is on, so a real bug in a device's own cleanup would be hard to find. Log the stack as well.
+- An `end` listener added to `device.rtsp` before the library's own, if it throws, stops the device's cleanup and leaves three UDP sockets open. BabelPod adds none.
 
 ## Decide what an uncaught exception should do
 
