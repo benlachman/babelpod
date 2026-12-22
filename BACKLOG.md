@@ -24,6 +24,8 @@ The AirPlay 2 handshake opens IPv4 UDP sockets on the session's local address, w
 
 `shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
 
+**First, in the fork:** `airtunes.stopAll()` throws a `TypeError` once any device has been stopped, because `Devices.stop` leaves an `undefined` entry behind (`lib/devices.js`). Fix that, or stop each active device by its key.
+
 ## Tell clients when pairing works without a shell (with the button)
 
 In `required` mode the pairing window opens only with `SIGUSR2`, which needs a shell. A client cannot tell whether its user could ever pair a second device, so the iOS app hides its "Require pairing" switch. When the box's button is implemented, add `hasPairingButton: true` to `state`: present only when a button is configured and working, absent otherwise, like `canRebootHost`. Additive, documented in `API.md` in the same PR. Another way of opening the window (approval from a paired phone, for example) gets its own field.
