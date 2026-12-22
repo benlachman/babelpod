@@ -2,11 +2,11 @@
 
 ## Soak test the AirPlay 2 event channel on real HomePods before the v2.4.9-babelpod.6 tag
 
-Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag".
+Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag". It runs on the fork commit that will be tagged, so it waits for the fork's receiver-port PR; record that commit's SHA with the results.
 
-## node_airtunes2 fork: log event-channel requests and handshake status codes
+## Close AirPlay sessions on shutdown
 
-The speaker soak (`TESTING.md`) cannot see two things in the journal. The fork logs `event channel request: …` only with its `debug` option, which also dumps full responses. `Receiving request: <ip> <METHOD>` never includes the status code, so an odd answer to `SETPEERS` or `FLUSH`, which mode 0 ignores, leaves no trace. Log one line for each event-channel request answered, and the code of any non-2xx answer, without `debug`.
+`shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
 
 ## Decide what an uncaught exception should do
 
@@ -55,7 +55,7 @@ In-app plug setup (`setupTurntablePlug`, PR #26) is deployed, but only the **boo
 
 ## node_airtunes2 fork: surface RTSP failures
 
-Found while diagnosing the HomePod OS 27 silence (PR for `airplay2Enabled`): the sender's `Receiving request:` log prints only the method, never the response code; non-200 responses to `RECORD`/`SETVOLUME`/`SETPROGRESS` are swallowed (`rtsp.js` `processData`); and the device emits `ready` even when *every* request is `403 Forbidden` (observed against an Apple TV in RAOP mode). BabelPod can therefore report a speaker as connected that never accepted the session. Fix in the fork: log response codes, and fail the device (emit `error`/cleanup) on a non-200 `RECORD`.
+Fixed on the fork's `babelpod` branch (fork PRs #8 and #10) and arrives with `v2.4.9-babelpod.6`: a refused `SETUP` or `RECORD` ends the session instead of reporting `ready`, and every unsuccessful answer before `ready` is logged with its code. Remove this item when BabelPod moves to that release. Until then BabelPod can report a speaker as connected that never accepted the session.
 
 ## iOS App: First-Interaction Gesture Delay
 
