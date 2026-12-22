@@ -4,6 +4,10 @@
 
 Whether the fork's event-channel HKDF info strings and framing match a real HomePod, and whether the drop-outs actually stop, is unproven until a soak on the owner's speakers. The CI streaming test cannot show it (AirPlay 2 there is handshake-only). This gates the `v2.4.9-babelpod.6` tag. The checklist is in `TESTING.md` § "Speaker soak before the `v2.4.9-babelpod.6` tag".
 
+## node_airtunes2 fork: log event-channel requests and handshake status codes
+
+The speaker soak (`TESTING.md`) cannot see two things in the journal. The fork logs `event channel request: …` only with its `debug` option, which also dumps full responses. `Receiving request: <ip> <METHOD>` never includes the status code, so an odd answer to `SETPEERS` or `FLUSH`, which mode 0 ignores, leaves no trace. Log one line for each event-channel request answered, and the code of any non-2xx answer, without `debug`.
+
 ## Replace mdns-js for the `_babelpod._tcp` advertisement
 
 BabelPod advertises itself with mdns-js 1.0.3, which looks unmaintained (1.0.3 is the last release) and has bugs we now work around (AirPlay discovery uses dnssd2 and is not affected):
