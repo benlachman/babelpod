@@ -163,6 +163,15 @@ Stop the service before editing either file. On shutdown the server writes any p
 - [ ] 8.1 `sudo systemctl stop babelpod`. Restore the backups from 1.3 with `cp -p ~/babelpod.config.json.before-auth-test "$DATA_DIR/babelpod.config.json"` and, if one was saved, `cp -p ~/clients.json.before-auth-test "$DATA_DIR/clients.json"`; otherwise `rm -f "$DATA_DIR/clients.json"`. Then `sudo systemctl start babelpod`. Expected: TXT `auth=off`, and A and B both work without pairing.
 - [ ] 8.2 Delete the token files: `rm -f ~/auth-test-responses.txt ~/auth-test-tokens.txt ~/*.before-auth-test`. In each browser, clear the site's cookies for `<pi-hostname>.local` (the `babelpod_token` cookie is `HttpOnly`, so do it in the browser's site settings).
 
+### Speaker soak before the `v2.4.9-babelpod.6` tag (real receivers)
+
+CI cannot show any of this: its AirPlay 2 test is handshake-only and its AirPlay 1 receiver is shairport-sync. Run it with the fork's `babelpod` branch installed on a spare Pi. Do not run it on the owner's home Pi or speakers without the owner's go-ahead. Record the receiver model and software version for each item.
+
+- [ ] **Event channel (HomePod, Apple TV):** the receiver's event-channel requests are decrypted and answered, with no decrypt errors in the log.
+- [ ] **Drop-outs (HomePod, Apple TV):** play for 60 minutes. The session survives past 90 s and does not drop.
+- [ ] **Status codes during the handshake (HomePod, Apple TV, shairport-sync):** note how each one answers `RECORD`, `FLUSH` and `SETPEERS`. The fork treats a non-2xx to `SETUP` or `RECORD` as a refusal in every mode, and to `SETPEERS` or `FLUSH` as a refusal in AirPlay 2 only. A receiver that answers one of these oddly but used to play must still play.
+- [ ] **Refusals (HomePod or Apple TV):** set Speakers & TV Access so AirSpin is not allowed. The app says the speaker needs a code or password, or refused the connection, and the speaker is deselected.
+
 ## Automated Testing
 
 These run in CI on every pull request (`.github/workflows/`):
