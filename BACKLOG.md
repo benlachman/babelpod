@@ -8,6 +8,28 @@ Whether the fork's event-channel HKDF info strings and framing match a real Home
 
 `shutdownGracefully` in `index.js` stops the input and the local outputs, then calls `process.exit(0)` without stopping AirPlay. Receivers are cut off without a `TEARDOWN`, and the fork's `Event channel … closed, requests answered: <count>` line is never written. On SIGTERM and SIGINT, stop every AirPlay device, wait for the sessions to close for a short, bounded time (well under systemd's stop timeout), then exit.
 
+## Tell clients when pairing works without a shell (with the button)
+
+In `required` mode the pairing window opens only with `SIGUSR2`, which needs a shell. A client cannot tell whether its user could ever pair a second device, so the iOS app hides its "Require pairing" switch. When the box's button is implemented, add `hasPairingButton: true` to `state`: present only when a button is configured and working, absent otherwise, like `canRebootHost`. Additive, documented in `API.md` in the same PR. Another way of opening the window (approval from a paired phone, for example) gets its own field.
+
+**Recovery today, when `required` is on and the only paired device is lost:**
+
+- Git install, with a shell: open the window with `SIGUSR2`, or stop the service and set `authMode` to `"off"` (`API.md` § "Recovering from a lockout").
+- Firmware image: none a household could use. Only reflashing, or editing `/data/babelpod.config.json` on the SD card in another machine, which is untested.
+
+**Required of the button work:** the image gets a recovery path a household can use. The planned button (`docs/firmware-image.md` § "Button and LED") covers it if a short press opens the pairing window and the 10-second hold (factory reset) clears the paired clients and returns `authMode` to `"off"`; test both on hardware.
+
+**Proposed, not decided or built:** until then the server refuses `setConfig` `authMode: "required"` on a unit with neither a button nor a shell, with a rejection message that says why. An image that a household can lock itself out of must not ship, and hiding the switch in the app does not stop another paired client from sending it. The server cannot detect a missing shell, so the image has to say so, for example with an environment variable in its unit file, as `BABEL_REBOOT_COMMAND` does for reboot.
+
+## Machine-readable error codes
+
+`serverError` carries only `{ message }`, so a client that must react to a particular failure has to match English text. Known cases:
+
+- **Authentication mode:** the iOS app matches the text of a rejected `setConfig` `authMode` (not paired, invalid value).
+- **"Failed to save settings"** and **"Input gain could not be saved."** are sent to every client, not only the one whose change failed, so other clients show an error for something they did not do.
+
+Add an optional `code` (a stable string) to `serverError`, keeping `message` for display, and list the codes in `API.md`. Send a failure caused by one client's request to that client only, unless others need to know.
+
 ## Decide what an uncaught exception should do
 
 Any uncaught exception ends the whole server (`process.on('uncaughtException')` in `index.js` exits with status 1 and systemd restarts it after 5 s). So a bug on one speaker's path in `node_airtunes2` stops every output, and if that speaker is a default output it can happen again after each restart. This is a design decision; nothing has been changed yet. Options:
